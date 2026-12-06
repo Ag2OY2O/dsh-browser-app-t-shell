@@ -1,0 +1,37 @@
+{
+  "name": "dsh-browser-app-t-shell",
+  "version": "0.1.0",
+  "description": "Portable DSH desktop shell using the system browser's --app mode (zero WebView2). Installs the Windows app from GitHub Releases.",
+  "license": "MIT",
+  "repository": "https://github.com/Ag2OY2O/dsh-browser-app-t-shell",
+  "homepage": "https://github.com/Ag2OY2O/dsh-browser-app-t-shell",
+  "bugs": "https://github.com/Ag2OY2O/dsh-browser-app-t-shell/issues",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "desktop",
+    "shell",
+    "portable",
+    "windows"
+  ],
+  "bin": {
+    "dsh-shell": "bin/cli.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "dshShell": {
+    "releaseTag": "v0.1.0"
+  }
+}

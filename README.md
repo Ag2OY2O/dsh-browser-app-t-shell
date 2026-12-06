@@ -1,0 +1,189 @@
+# DSH Browser App Shell
+
+把 DeepSeek Harness 装进一个**便携**的 Windows 桌面程序，用你电脑上已有的浏览器内核开窗口。
+
+## 为什么做这个
+
+Electron 架构的桌面程序有个躲不开的代价：**程序自己带一个 Chromium，浏览器再带一个**。
+两份内核同时驻留内存，配置一般的机器会明显吃紧。
+
+换成 Tauri + WebView2 能省掉一份，但普通用户要先装 WebView2 运行时，
+装机多一道坎，出问题也不好排查。
+
+本项目走第三条路：**用系统浏览器的 --app= 参数开窗口**。
+
+| 方案 | 浏览器内核 | 用户需要装什么 |
+|---|---|---|
+| Electron 自带 | 两份（程序一份 + 浏览器一份） | 程序本体 |
+| Tauri + WebView2 | 一份 | 程序 + WebView2 运行时 |
+| **本项目** | **一份，与用户日常浏览器共用** | **程序本体** |
+
+窗口没有地址栏、没有标签栏，看起来和原生应用一样；
+内核就是浏览器已经在跑的那一个，不额外再起一套。
+代价是机器上要有 Chromium 系的浏览器（Chrome、Edge 通常都有）。
+
+## 它能做什么
+
+- **一键开窗**：双击就启动，自动找到内核、起服务、打开窗口。窗口没有地址栏和标签栏，看起来就是一个独立应用。
+- **随身携带**：会话、配置、插件、内核全在程序自己的文件夹里，整个拷到 U 盘就能换台机器接着用（细节见「数据在哪」）。
+- **自动装内核**：第一次运行检查环境，缺内核自动下载；Node 版本不够会问你装不装（细节见「快速开始」）。
+- **自动更新**：运行目录下的 `update.exe` 检查新版本，有就下载替换，全程不需要手动解压。
+- **托盘常驻**：关窗口不退出，托盘图标可随时唤回；右键菜单能检查内核更新、打开调试后台。
+- **调试后台**：内置一个 Win32 原生控制台，四页签（状态 / 日志 / 工作区 / 操作），能看内核状态、日志、工作区路径是否有效，也能执行重启内核、改环境变量等操作。
+- **工作区体检**：扫描工作区配置，检查路径是否还存在；能看到每个工作区下有多少会话、有没有损坏。
+
+## 快速开始
+
+### 方式一：安装包（推荐）
+
+从 [Releases](https://github.com/Ag2OY2O/dsh-browser-app-t-shell/releases) 下载 `setup.exe`，双击安装。
+
+安装完成后会自动做三件事：
+
+1. 复制程序文件、创建快捷方式
+2. 检查内核，没有就下载最新版
+3. 检查 Node.js 版本。不够会弹窗问你要不要代为安装
+   - 同意：下载官方安装包装到系统，装完自动复检
+   - 不同意：提示你自己装好后重新运行，本窗口 5 秒后自动关闭
+
+全部就绪后弹窗告知，之后从开始菜单或桌面图标启动即可。
+
+**每次重装都会重新检查 Node**，不复用上次结果——中间可能被卸载或换了版本。
+
+**卸载时会问你要不要保留数据**（会话、工作区、运行时状态）。选保留的话，重装后数据还在。
+
+### 方式二：npm
+
+```bash
+npm i -g dsh-browser-app-t-shell
+dsh-shell
+```
+
+### 方式三：绿色版
+
+下载 zip 解压到任意目录，双击 `dsh-local-shell.exe`。数据会自动落在同目录的 `data/` 下。
+
+## 数据在哪
+
+全部在程序目录内，不写系统目录，不碰注册表里的用户数据：
+
+| 目录 | 内容 |
+|---|---|
+| `data/` | 会话、凭据、插件、配置 |
+| `kernels/` | DeepSeek Harness 内核（按需下载） |
+| `runtime/` | 运行时状态（端口、锁文件、日志） |
+| `workspaces/` | 工作区目录 |
+
+把整个文件夹搬走就行。**唯一的前提**：目标电脑要能读到这些路径，所以放在 U 盘、移动硬盘、任意本地目录都可以。
+
+## 插件
+
+插件装在 `data/profiles/<名字>/node_modules/` 下，跟程序一起搬走。
+
+### 装插件的正确方式
+
+**在程序界面里装**（推荐）：壳启动的内核会自动把数据目录指向程序自己的 `data/`，装完就落在里面。
+
+**用命令行装**时必须显式指定数据目录，否则会装到你系统里另一个 DeepSeek Harness 上：
+
+```powershell
+$env:DSH_HOME = "<程序目录>\data"
+node kernels\<版本>\node_modules\@deepseek-ai\dsh\lib\bin.js plugin --profile web add <包名>
+```
+
+```bash
+# Git Bash / WSL
+DSH_HOME="<程序目录>/data" \
+  node kernels/<版本>/node_modules/@deepseek-ai/dsh/lib/bin.js plugin --profile web add <包名>
+```
+
+举个具体的例子（只是演示命令格式，这个插件与本项目无关）：
+
+```bash
+DSH_HOME="D:\Apps\DSH-browser-app-t-shell\data" \
+  node kernels/0.2.2-rc.5/node_modules/@deepseek-ai/dsh/lib/bin.js \
+  plugin --profile web add @ycet/dsh-notifications@0.3.4
+```
+
+> ⚠️ **不要**直接运行 `dsh plugin ...`。那样它读不到数据目录设定，会把插件装到你系统里已有的 DeepSeek Harness 安装中。
+
+## 设置（全部可选）
+
+不改任何设置也能正常用。想定制的话，下面是支持的环境变量：
+
+| 变量 | 作用 | 默认值 |
+|---|---|---|
+| `DSH_LOCAL_SHELL_KERNEL` | 指定内核目录 | 自动找 `kernels/` 下最新的 |
+| `DSH_LOCAL_SHELL_DATA_ROOT` | 数据根目录 | `<程序目录>/data` |
+| `DSH_LOCAL_SHELL_PORT` | 端口 | 3080，被占用会自动往后找 |
+| `DSH_LOCAL_SHELL_PROFILE` | 内核配置名 | `web` |
+| `DSH_SHELL_BROWSER` | 指定浏览器程序 | 系统默认浏览器（**必须是 Chromium 内核**） |
+
+## 更新
+
+运行程序目录下的 `update.exe`，它会：
+
+1. 读当前版本
+2. 去 GitHub 查最新版本，一样就直接退出
+3. 下载新版本压缩包
+4. 替换程序文件（替换失败会自动回滚）
+
+过程中出错会写 `runtime/update.log`，不会静默失败。
+
+## 从源码构建
+
+```bash
+# 主程序
+cd src/tauri
+cargo install tauri-cli --version "^2" --locked   # 首次需要
+cargo tauri build
+
+# 更新器
+cd src/updater
+cargo build --release
+
+# 打发布包
+node tools/package-release.js --tag v0.1.0
+```
+
+需要 Rust 工具链和 Node.js 20+。
+
+## 项目结构
+
+```
+src/tauri/     Rust 主程序：窗口、托盘、进程管理、调试后台
+src/updater/   Rust 更新器：检查版本、下载、替换文件
+src/shell/     Node 中间层：找内核、启动、健康检查
+tools/         构建与维护脚本
+npm/           npm 包装包
+```
+
+三层各管各的，中间层挂了主程序不跟着挂，内核挂了可以单独重启。
+
+## 已知限制
+
+| 限制 | 说明 |
+|---|---|
+| 仅 Windows | 依赖 Windows 原生接口（托盘、任务栏身份、进程管理） |
+| 需要 Node.js | 内核是 Node 程序，安装时会检查 |
+| 首次安装较慢 | 内核依赖体积大，网络慢时可能要等十几分钟 |
+| 高 DPI 未适配 | 200% 缩放等高分屏下界面元素偏小 |
+| 更新需网络 | `update.exe` 要能访问 GitHub Releases |
+
+## 常见问题
+
+**Q：双击没反应？**
+A：看 `runtime/debugger.log`，启动失败都会写在那里。
+
+**Q：窗口打不开，提示找不到浏览器？**
+A：本程序依赖 Chromium 内核的浏览器（Chrome / Edge / Tabbit 等）。可以用 `DSH_SHELL_BROWSER` 指定路径。
+
+**Q：能同时开两个吗？**
+A：不能。已做单实例保护，第二次启动会把已有窗口唤到前面。
+
+**Q：删了 `data/` 会怎样？**
+A：会话和插件配置全部丢失，相当于全新安装。内核在 `kernels/` 里，不受影响。
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。

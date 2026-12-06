@@ -1,0 +1,363 @@
+//! DSH 更新器（B11a）。
+//!
+//! 【为什么是独立 exe】
+//!   主壳正在运行时，Windows 不允许替换它自己的 exe。
+//!   所以必须由一个独立进程来替换主壳。
+//!
+//! 【为什么用 PowerShell 而不是 reqwest】
+//!   本项目强依赖 Windows，PowerShell 必然存在。
+//!   用 Invoke-WebRequest + Expand-Archive 零额外依赖，exe 保持 133KB；
+//!   引 reqwest + zip 会让 exe 涨到 3-5MB 且编译慢。
+//!
+//! 【流程】
+//!   [0] 自愈：清理上次留下的 update.exe.old
+//!   [1] 读 manifest.json 拿当前版本
+//!   [2] 查 GitHub Releases 拿目标版本，相同则退出（幂等）
+//!   [3] 下载整包到临时目录
+//!   [4] 解压
+//!   [5] 自更新三步：旧 exe 改名 .old -> 新 exe 上岗 -> 失败回滚
+//!   [6] 替换其余 exe
+//!   [7] 写日志退出
+//!
+//! 【失败不静默】所有失败都写 runtime/update.log。
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const OWNER: &str = "Ag2OY2O";
+const REPO: &str = "dsh-browser-app-t-shell";
+
+/// 程序目录 = 本 exe 所在目录。
+fn install_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 更新日志：runtime/update.log，格式 [unix秒] 消息。
+fn log(msg: &str) {
+    let dir = install_dir().join("runtime");
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("update.log");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!("[{}] {}\n", ts, msg);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = f.write_all(line.as_bytes());
+    }
+    eprint!("{}", line);
+}
+
+/// 跑一段 PowerShell，返回 (成功, 输出)。
+/// 统一加 -NoProfile -NonInteractive -WindowStyle Hidden，避免弹窗和 profile 干扰。
+fn ps(script: &str) -> (bool, String) {
+    // 【编码】PowerShell 5.1 默认输出 GBK，Rust 按 UTF-8 读会乱码。
+    // 解法：脚本开头强制设 OutputEncoding 为 UTF-8，并让 PowerShell 用 UTF-8 写 stdout。
+    let wrapped = format!(
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; {}",
+        script
+    );
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &wrapped]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    match cmd.output() {
+        Ok(o) => {
+            let out = String::from_utf8_lossy(&o.stdout).to_string();
+            let err = String::from_utf8_lossy(&o.stderr).to_string();
+            // 【只留关键信息】PowerShell 的 Write-Error 会把整段脚本回显出来，
+            // 直接拼进日志会淹没真正的原因。这里只取最后一行非空内容。
+            let combined = format!("{}{}", out, err);
+            // 从后往前找第一个「有用」的行，找到即停（比 filter 整个迭代器再取末尾高效）
+            let key = combined
+                .lines()
+                .rev()
+                .map(|l| l.trim())
+                .find(|l| {
+                    !l.is_empty()
+                        && !l.starts_with('+')
+                        && !l.starts_with("CategoryInfo")
+                        && !l.starts_with("FullyQualifiedErrorId")
+                })
+                .unwrap_or("")
+                .to_string();
+            (o.status.success(), key)
+        }
+        Err(e) => (false, format!("无法启动 PowerShell：{}", e)),
+    }
+}
+
+/// [0] 自愈：清理上次更新留下的 update.exe.old。
+fn self_heal() {
+    let old = install_dir().join("update.exe.old");
+    if !old.exists() {
+        return;
+    }
+    match std::fs::remove_file(&old) {
+        Ok(()) => log("自愈：已清理 update.exe.old"),
+        Err(e) => log(&format!("自愈：清理 update.exe.old 失败（{}），下次启动重试", e)),
+    }
+}
+
+/// 读 manifest.json 拿当前版本与 releaseTag。
+fn read_manifest() -> Option<(String, String)> {
+    let p = install_dir().join("manifest.json");
+    let text = std::fs::read_to_string(&p).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let ver = v["program"]["version"].as_str()?.to_string();
+    let tag = v["program"]["releaseTag"].as_str()?.to_string();
+    Some((ver, tag))
+}
+
+/// [2] 查 GitHub Releases 的最新 tag。
+/// 用 API 而不是 releases/latest —— 后者在私有仓库下匿名拿不到。
+fn latest_release_tag() -> Result<String, String> {
+    let url = format!("https://api.github.com/repos/{}/{}/releases/latest", OWNER, REPO);
+    let script = format!(
+        "$ProgressPreference='SilentlyContinue'; \
+         try {{ (Invoke-RestMethod -Uri '{}' -Headers @{{'User-Agent'='dsh-updater'}}).tag_name }} \
+         catch {{ Write-Error $_.Exception.Message; exit 1 }}",
+        url
+    );
+    let (ok, out) = ps(&script);
+    if !ok {
+        return Err(format!("查询最新版本失败：{}", out.trim()));
+    }
+    let tag = out.trim().to_string();
+    if tag.is_empty() {
+        return Err("查询最新版本返回空".to_string());
+    }
+    Ok(tag)
+}
+
+/// [3] 下载整包 zip 到临时目录。
+fn download_zip(tag: &str, dest: &PathBuf) -> Result<(), String> {
+    // 资产名不猜：先查 API 拿真实名字（GitHub 会把空格转成点号）
+    let api = format!("https://api.github.com/repos/{}/{}/releases/tags/{}", OWNER, REPO, tag);
+    let script = format!(
+        "$ProgressPreference='SilentlyContinue'; \
+         try {{ \
+           $r = Invoke-RestMethod -Uri '{}' -Headers @{{'User-Agent'='dsh-updater'}}; \
+           ($r.assets | Where-Object {{ $_.name -like '*.zip' }} | Select-Object -First 1).name \
+         }} catch {{ Write-Error $_.Exception.Message; exit 1 }}",
+        api
+    );
+    let (ok, out) = ps(&script);
+    if !ok {
+        return Err(format!("查询资产名失败：{}", out.trim()));
+    }
+    let asset = out.trim().to_string();
+    if asset.is_empty() {
+        return Err(format!("Release {} 里没有 .zip 资产", tag));
+    }
+    log(&format!("资产名：{}", asset));
+
+    let url = format!(
+        "https://github.com/{}/{}/releases/download/{}/{}",
+        OWNER, REPO, tag, asset
+    );
+    let dl = format!(
+        "$ProgressPreference='SilentlyContinue'; \
+         try {{ Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing }} \
+         catch {{ Write-Error $_.Exception.Message; exit 1 }}",
+        url,
+        dest.display()
+    );
+    let (ok, out) = ps(&dl);
+    if !ok {
+        return Err(format!("下载失败：{}", out.trim()));
+    }
+    let size = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if size < 1024 * 1024 {
+        return Err(format!("下载的文件过小（{} 字节），可能不是有效包", size));
+    }
+    log(&format!("下载完成：{} 字节", size));
+    Ok(())
+}
+
+/// [4] 解压到目标目录。
+fn extract_zip(zip: &Path, dest: &Path) -> Result<(), String> {
+    let script = format!(
+        "try {{ Expand-Archive -Path '{}' -DestinationPath '{}' -Force }} \
+         catch {{ Write-Error $_.Exception.Message; exit 1 }}",
+        zip.display(),
+        dest.display()
+    );
+    let (ok, out) = ps(&script);
+    if !ok {
+        return Err(format!("解压失败：{}", out.trim()));
+    }
+    Ok(())
+}
+
+/// [5][6] 替换安装目录里的 exe。
+///
+/// 【为什么分两步】
+///   update.exe 自己正在运行，Windows 不允许覆盖它，但允许改名。
+///   所以：旧 update.exe 改名 .old 腾位置 -> 新 update.exe 复制上岗。
+///   其余 exe 没在运行，直接覆盖即可。
+///
+/// 【失败必须回滚】改名成功但上岗失败时，安装目录会没有 update.exe。
+///   这时把 .old 改回去，恢复原状。回滚也失败则记严重日志。
+fn replace_executables(extract_dir: &Path) -> Result<(), String> {
+    let dir = install_dir();
+    let self_exe = dir.join("update.exe");
+    let self_old = dir.join("update.exe.old");
+    let new_self = extract_dir.join("update.exe");
+
+    // 前置校验：新 update.exe 必须存在且大小合理（防止解压出空壳）
+    if !new_self.is_file() {
+        return Err(format!("解压目录里没有 update.exe：{}", new_self.display()));
+    }
+    let new_size = std::fs::metadata(&new_self).map(|m| m.len()).unwrap_or(0);
+    if new_size < 50 * 1024 {
+        return Err(format!("新 update.exe 过小（{} 字节），拒绝替换", new_size));
+    }
+
+    // 步骤 1：旧 update.exe 改名 .old（腾位置）
+    if self_exe.exists() {
+        if self_old.exists() {
+            // 上次残留，先清掉（此时它没在运行）
+            let _ = std::fs::remove_file(&self_old);
+        }
+        std::fs::rename(&self_exe, &self_old)
+            .map_err(|e| format!("改名 update.exe -> .old 失败：{}", e))?;
+        log("已把旧 update.exe 改名为 update.exe.old");
+    }
+
+    // 步骤 2：新 update.exe 上岗
+    if let Err(e) = std::fs::copy(&new_self, &self_exe) {
+        // 回滚：把 .old 改回去
+        let rollback = if self_old.exists() {
+            std::fs::rename(&self_old, &self_exe).is_ok()
+        } else {
+            true
+        };
+        if rollback {
+            log(&format!("复制新 update.exe 失败（{}），已回滚", e));
+        } else {
+            log(&format!(
+                "【严重】复制新 update.exe 失败（{}），且回滚也失败！",
+                e
+            ));
+            log("请手动把 update.exe.old 改名为 update.exe，或重新运行安装程序");
+        }
+        return Err(format!("复制新 update.exe 失败：{}", e));
+    }
+    log("新 update.exe 已上岗");
+
+    // 步骤 3：其余 exe 直接覆盖（没在运行）
+    let others = ["dsh-local-shell.exe", "install.exe", "uninstall.exe"];
+    for name in others {
+        let src = extract_dir.join(name);
+        if !src.is_file() {
+            log(&format!("跳过 {}：解压目录里没有", name));
+            continue;
+        }
+        let dst = dir.join(name);
+        match std::fs::copy(&src, &dst) {
+            Ok(_) => log(&format!("已替换 {}", name)),
+            Err(e) => {
+                // 单个文件失败不中断整体，但必须记日志（不静默）
+                log(&format!("替换 {} 失败：{}", name, e));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn main() {
+    // 【测试入口】--test-replace <解压目录>
+    // 只跑替换逻辑，不联网。用于验证自更新三步与回滚。
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 3 && args[1] == "--test-replace" {
+        let ext = PathBuf::from(&args[2]);
+        log("=== 测试模式：只跑替换逻辑 ===");
+        match replace_executables(&ext) {
+            Ok(()) => {
+                log("替换成功");
+                std::process::exit(0);
+            }
+            Err(e) => {
+                log(&format!("替换失败：{}", e));
+                std::process::exit(1);
+            }
+        }
+    }
+
+    log("=== dsh-updater 启动 ===");
+
+    self_heal();
+
+    let (cur_ver, cur_tag) = match read_manifest() {
+        Some(v) => v,
+        None => {
+            log("读不到 manifest.json，无法判断当前版本");
+            log("请重新运行安装程序，或手动下载最新版");
+            std::process::exit(1);
+        }
+    };
+    log(&format!("当前版本：{}（{}）", cur_ver, cur_tag));
+
+    // [2] 查最新版本
+    let latest = match latest_release_tag() {
+        Ok(t) => t,
+        Err(e) => {
+            log(&e);
+            std::process::exit(1);
+        }
+    };
+    log(&format!("最新版本：{}", latest));
+
+    if latest == cur_tag {
+        log("已是最新版本，无需更新（幂等退出）");
+        std::process::exit(0);
+    }
+
+    // [3][4] 下载并解压到临时目录
+    let tmp = std::env::temp_dir().join(format!("dsh-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    if let Err(e) = std::fs::create_dir_all(&tmp) {
+        log(&format!("无法创建临时目录：{}", e));
+        std::process::exit(1);
+    }
+    let zip = tmp.join("update.zip");
+
+    if let Err(e) = download_zip(&latest, &zip) {
+        log(&e);
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::process::exit(1);
+    }
+
+    let extract_dir = tmp.join("extracted");
+    if let Err(e) = extract_zip(&zip, &extract_dir) {
+        log(&e);
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::process::exit(1);
+    }
+    log(&format!("解压完成：{}", extract_dir.display()));
+
+    // [5][6] 替换
+    match replace_executables(&extract_dir) {
+        Ok(()) => {
+            log(&format!("更新完成：{} -> {}", cur_tag, latest));
+            log("请重新启动程序以使用新版本");
+        }
+        Err(e) => {
+            log(&format!("替换失败：{}", e));
+            let _ = std::fs::remove_dir_all(&tmp);
+            std::process::exit(1);
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::process::exit(0);
+}

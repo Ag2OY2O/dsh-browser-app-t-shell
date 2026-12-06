@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # 更新器：纯 Rust，无 Tauri 依赖，跑得快
+  updater:
+    name: updater (build + test)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/updater/target
+          key: ${{ runner.os }}-updater-${{ hashFiles('src/updater/Cargo.lock') }}
+      - name: Build
+        working-directory: src/updater
+        run: cargo build --release
+      - name: Clippy
+        working-directory: src/updater
+        run: cargo clippy -- -D warnings
+
+  # 主壳：Tauri 项目，需要系统依赖
+  shell:
+    name: shell (build + test + clippy)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/tauri/target
+          key: ${{ runner.os }}-shell-${{ hashFiles('src/tauri/Cargo.lock') }}
+      - name: Build
+        working-directory: src/tauri
+        run: cargo build
+      - name: Test
+        working-directory: src/tauri
+        run: cargo test
+      # clippy 不设 -D warnings：项目有 17 条已知低价值告警（命名风格等），
+      # 强制清零会逼着改函数名，风险大于收益。这里只报告不阻断。
+      - name: Clippy (report only)
+        working-directory: src/tauri
+        run: cargo clippy
+        continue-on-error: true
+
+  # 脚本语法检查：Node 脚本不需要编译，但语法错会静默失败
+  scripts:
+    name: node scripts (syntax)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Syntax check
+        shell: bash
+        run: |
+          set -e
+          for f in src/shell/*.js tools/*.js npm/bin/*.js npm/lib/*.js; do
+            echo "checking $f"
+            node --check "$f"
+          done
