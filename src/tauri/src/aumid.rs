@@ -16,6 +16,10 @@
 
 use std::ffi::c_void;
 
+/// 窗口句柄。与 main.rs / debugger.rs 保持同一写法（*mut c_void），
+/// 避免同一个 Win32 函数在不同模块里声明成不同类型，编译器会报重复声明冲突。
+type Hwnd = *mut c_void;
+
 #[link(name = "shell32")]
 extern "system" {
     fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
@@ -96,10 +100,10 @@ pub fn message_box_timeout(title: &str, message: &str, seconds: u32) {
 
     #[link(name = "user32")]
     extern "system" {
-        fn FindWindowW(cls: *const u16, title: *const u16) -> isize;
-        fn PostMessageW(h: isize, msg: u32, w: usize, l: isize) -> i32;
+        fn FindWindowW(cls: *const u16, title: *const u16) -> Hwnd;
+        fn PostMessageW(h: Hwnd, msg: u32, w: usize, l: isize) -> i32;
         fn GetCurrentProcessId() -> u32;
-        fn GetWindowThreadProcessId(h: isize, pid: *mut u32) -> u32;
+        fn GetWindowThreadProcessId(h: Hwnd, pid: *mut u32) -> u32;
     }
 
     let t = title.to_string();
@@ -112,7 +116,7 @@ pub fn message_box_timeout(title: &str, message: &str, seconds: u32) {
             let h = FindWindowW(cls.as_ptr(), cap.as_ptr());
             // 【防误关】核对窗口属于本进程，避免关掉别的程序恰好同名的对话框。
             // 用户已手动关掉时 h==0，直接放弃。
-            if h != 0 {
+            if !h.is_null() {
                 let mut pid: u32 = 0;
                 GetWindowThreadProcessId(h, &mut pid);
                 if pid == my_pid {
