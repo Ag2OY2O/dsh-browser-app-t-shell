@@ -5,6 +5,10 @@
  * 五道墙之第 1 道（进程墙）：对内核的全部认知 = bin.js 路径 + DSH_HOME + profile 名。
  * 五道墙之第 2 道（HTTP 墙）：探活只看 GET / 状态码 200，不解析响应体。
  * 五道墙之第 5 道（生命周期墙）：壳死内核活；壳重启复连不重复拉起。
+ *
+ * 另两道墙不在本文件：
+ *   第 3 道（配置墙）在 sidecar.js —— 只把内核路径传给下一个人，不读它的配置文件。
+ *   第 4 道（数据墙）在 sidecar.js —— 只设 DSH_HOME 指向项目内 data/，不碰任何会话内容。
  */
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
