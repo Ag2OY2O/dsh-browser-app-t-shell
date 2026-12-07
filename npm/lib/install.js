@@ -131,6 +131,17 @@ async function install(opts) {
     throw new Error("下载的文件过小（" + stat.size + " 字节），可能不是有效安装包");
   }
 
+  // 【强制校验】下载后拉 SHA256SUMS 比对哈希。
+  // 只查大小防不住伪造：Release 被替换时大小可能相近。
+  // 拿不到校验和就拒绝安装（宁可失败不可被投毒）。
+  console.error("正在校验 SHA256…");
+  const expected = await fetchExpectedSha(tag, assetName);
+  const actual = sha256OfFile(file);
+  if (actual.toLowerCase() !== expected.toLowerCase()) {
+    throw new Error("哈希校验失败：期望 " + expected + "，实际 " + actual + "。拒绝安装。");
+  }
+  console.error("  SHA256 校验通过");
+
   console.error("启动安装程序…");
   return new Promise((resolve, reject) => {
     const p = spawn(file, [], { stdio: "inherit", detached: false });
@@ -146,3 +157,35 @@ async function install(opts) {
 }
 
 module.exports = { install, findAssetName };
+// 从 Release 的 SHA256SUMS 里取指定文件的哈希。拿不到就 throw。
+async function fetchExpectedSha(tag, filename) {
+  const url = "https://github.com/" + OWNER + "/" + REPO +
+    "/releases/download/" + tag + "/SHA256SUMS";
+  const res = await fetchText(url);
+  for (const line of res.split(/\r?\n/)) {
+    const m = line.trim().split(/\s+/);
+    if (m.length >= 2 && m[1] === filename) return m[0];
+  }
+  throw new Error("SHA256SUMS 里没有 " + filename + " 的哈希");
+}
+
+function fetchText(url) {
+  return new Promise((resolve, reject) => {
+    const mod = url.startsWith("https") ? require("node:https") : require("node:http");
+    const req = mod.get(url, { headers: { "User-Agent": "dsh-install" } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        return fetchText(res.headers.location).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) { reject(new Error("HTTP " + res.statusCode)); return; }
+      let d = "";
+      res.on("data", (c) => (d += c));
+      res.on("end", () => resolve(d));
+    });
+    req.on("error", reject);
+  });
+}
+
+function sha256OfFile(file) {
+  const crypto = require("node:crypto");
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}

@@ -106,6 +106,28 @@ const size = fs.statSync(zipPath).size;
 console.log("");
 console.log("产出：" + zipPath);
 console.log("大小：" + (size / 1024 / 1024).toFixed(2) + " MB");
+
+// 4) 生成 SHA256SUMS（更新链的完整性凭证）
+// 为什么必须做：update.exe / install.js 只校验大小防不住伪造；
+// GitHub 账号失陷时攻击者能换掉 zip，校验和能挡住。
+const crypto = require("node:crypto");
+const sumsPath = path.join(DIST, "SHA256SUMS");
+const zipData = fs.readFileSync(zipPath);
+const zipHash = crypto.createHash("sha256").update(zipData).digest("hex");
+
+// setup.exe 也在 Release 里，一并算上
+let lines = [zipHash + "  " + zipName];
+const setupDir = path.join(__dirname, "..", "src", "tauri", "target", "release", "bundle", "nsis");
+if (fs.existsSync(setupDir)) {
+  for (const f of fs.readdirSync(setupDir)) {
+    if (f.endsWith(".exe")) {
+      const h = crypto.createHash("sha256").update(fs.readFileSync(path.join(setupDir, f))).digest("hex");
+      lines.push(h + "  " + f);
+    }
+  }
+}
+fs.writeFileSync(sumsPath, lines.join("\n") + "\n", "utf8");
+console.log("校验和：" + sumsPath + "（" + lines.length + " 个文件）");
 console.log("");
 console.log("上传到 Release：");
-console.log("  gh release upload " + tag + " \"" + zipPath + "\" --clobber");
+console.log("  gh release upload " + tag + " \"" + zipPath + "\" \"" + sumsPath + "\" --clobber");

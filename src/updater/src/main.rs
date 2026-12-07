@@ -178,6 +178,18 @@ fn download_zip(tag: &str, dest: &PathBuf) -> Result<(), String> {
     if size < 1024 * 1024 {
         return Err(format!("下载的文件过小（{} 字节），可能不是有效包", size));
     }
+    // 【强制校验】下载后拉 SHA256SUMS 比对哈希。
+    // 只查大小防不住伪造：GitHub 账号失陷时攻击者能换掉 zip。
+    // 拿不到校验和就拒绝安装（宁可失败不可被投毒）。
+    let expected = fetch_expected_zip_sha(tag)?;
+    let actual = sha256_of_file(dest)?;
+    if !actual.eq_ignore_ascii_case(&expected) {
+        return Err(format!(
+            "哈希校验失败：期望 {}，实际 {}。拒绝安装。",
+            expected, actual
+        ));
+    }
+    log("SHA256 校验通过");
     log(&format!("下载完成：{} 字节", size));
     Ok(())
 }
@@ -391,4 +403,72 @@ fn write_manifest_version(dir: &std::path::Path, tag: &str) -> Result<(), String
     std::fs::write(&tmp, out.as_bytes()).map_err(|e| format!("写临时文件失败：{}", e))?;
     std::fs::rename(&tmp, &p).map_err(|e| format!("改名失败：{}", e))?;
     Ok(())
+}
+/// 从 Release 的 SHA256SUMS 里取 .zip 的哈希（小写）。
+/// 拿不到返回 Err —— 调用方据此拒绝安装，不降级。
+fn fetch_expected_zip_sha(tag: &str) -> Result<String, String> {
+    let api = format!("https://api.github.com/repos/{}/{}/releases/tags/{}", OWNER, REPO, tag);
+    // 用 API 拿 assets 里的 SHA256SUMS 下载地址，再取内容
+    let script = format!(
+        "$ProgressPreference='SilentlyContinue'; \
+         $r = Invoke-RestMethod -Uri '{}' -Headers @{{'User-Agent'='dsh-updater'}}; \
+         $a = $r.assets | Where-Object {{ $_.name -eq 'SHA256SUMS' }} | Select-Object -First 1; \
+         if (-not $a) {{ Write-Error 'Release 里没有 SHA256SUMS'; exit 1 }}; \
+         $tmp = Join-Path $env:TEMP ('dsh-sums-' + [guid]::NewGuid().ToString('N') + '.txt'); \
+         Invoke-WebRequest -Uri $a.browser_download_url -UseBasicParsing -OutFile $tmp; \
+         $t = [IO.File]::ReadAllText($tmp); Remove-Item $tmp -Force -ErrorAction SilentlyContinue; $t",
+        api
+    );
+    let (ok, out) = ps_full(&script);
+    if !ok {
+        return Err(format!("拿不到 SHA256SUMS：{}", out.trim()));
+    }
+    for line in out.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(h), Some(name)) = (it.next(), it.next()) else { continue };
+        // Windows 的换行是 \r\n，lines() 只去 \n，name 尾部会残留 \r
+        if name.trim_end().ends_with(".zip") {
+            return Ok(h.to_lowercase());
+        }
+    }
+    Err("SHA256SUMS 里没找到 zip 的哈希".to_string())
+}
+
+/// 算文件的 SHA256（小写十六进制）。
+/// 用 Rust 原生实现：不依赖 PowerShell，跨机器稳定。
+fn sha256_of_file(path: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let data = std::fs::read(path).map_err(|e| format!("读文件失败：{}", e))?;
+    let mut h = Sha256::new();
+    h.update(&data);
+    let digest = h.finalize();
+    // sha2 0.11 的 finalize() 返回 Array，逐字节编成小写十六进制
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest.iter() {
+        hex.push_str(&format!("{:02x}", b));
+    }
+    Ok(hex)
+}
+/// 跑 PowerShell 并返回**完整** stdout（不像 ps() 只取最后一行）。
+/// 用于需要多行输出的场景，比如解析 SHA256SUMS。
+fn ps_full(script: &str) -> (bool, String) {
+    let wrapped = format!(
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; {}",
+        script
+    );
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &wrapped]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    match cmd.output() {
+        Ok(o) => {
+            let out = String::from_utf8_lossy(&o.stdout).to_string();
+            let err = String::from_utf8_lossy(&o.stderr).to_string();
+            (o.status.success(), if o.status.success() { out } else { format!("{}{}", out, err) })
+        }
+        Err(e) => (false, format!("无法启动 PowerShell：{}", e)),
+    }
 }
