@@ -1,15 +1,14 @@
 //! 环境变量编辑面板（A6-4 重做）。
 //!
-//! 设计要点（用户 2026-11-23 明确要求）：
+//! 设计要点：
 //!  - **列表式**而不是逐个弹窗：一屏看到所有变量及其当前值
 //!  - 每行右侧一个输入框 + 一个「清空」按钮
 //!  - **留空 = 不改变**（不是清空！）
 //!  - 点「清空」才重置该变量（真正删除，不是设成空串）
 //!  - 有内容填入之前「确定」不可用
-//!  - **只显示本项目自己的变量**，不碰也不展示别人的（含 EAC 的）
+//!  - **只显示本项目自己的变量**，不碰也不展示别人的
 //!
-//! 为什么不再显示 EAC_LAUNCHER_HOME：项目已与 EAC 解耦，界面上挂着它
-//! 会把「历史耦合」暴露给用户，也会让人误以为还要依赖 EAC。
+//! 只显示本项目自己的变量，避免让人误以为还要依赖外部启动器。
 
 use std::ffi::c_void;
 
@@ -104,7 +103,7 @@ const GWLP: i32 = -21;
 const EN_CHANGE: u16 = 0x0300;
 const BN_CLICKED: u16 = 0;
 
-/// 只属于本项目的变量。刻意不含 EAC_LAUNCHER_HOME / DSH_EAC_DATA_ROOT。
+/// 只属于本项目的变量，不含任何外部启动器的变量。
 pub const OWN_VARS: [(&str, &str); 5] = [
     ("DSH_LOCAL_SHELL_KERNEL", "内核目录（最高优先，不设=用项目内 kernels/）"),
     ("DSH_LOCAL_SHELL_DATA_ROOT", "数据根（不设=项目内 data/）"),
@@ -330,7 +329,7 @@ unsafe extern "system" fn wnd_proc(h: Hwnd, msg: u32, wp: usize, lp: isize) -> i
 
             if code != BN_CLICKED { return 0; }
 
-            // 「清空」某行 → **只做标记，不立即执行**（用户 2026-11-23 明确要求：
+            // 「清空」某行 → **只做标记，不立即执行**（避免误操作：
             // 任何修改都要点「确定」后才生效）。再次点击可撤销标记。
             if (BASE_ID_CLEAR..BASE_ID_CLEAR + 20).contains(&id) {
                 let i = (id - BASE_ID_CLEAR) as usize;

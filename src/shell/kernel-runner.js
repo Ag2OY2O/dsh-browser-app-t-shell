@@ -1,6 +1,6 @@
 'use strict';
 /**
- * kernel-runner —— 内核进程编排骨【改造自 EAC proc.js/boot-server.js 思想，重写为最小面】
+ * kernel-runner —— 内核进程编排：启动、探活、锁、健康回调。
  *
  * 五道墙之第 1 道（进程墙）：对内核的全部认知 = bin.js 路径 + DSH_HOME + profile 名。
  * 五道墙之第 2 道（HTTP 墙）：探活只看 GET / 状态码 200，不解析响应体。
@@ -23,7 +23,7 @@ const path = require("node:path");
  */
 function spawnKernel({ kernelDir, dshHome, profile = "web", port, log = () => {}, onServerDied }) {
   const bin = path.join(kernelDir, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
-  const args = [bin, "--profile", profile, "--no-open"]; // 【修复】窗口由壳开，内核别抢开浏览器（EAC 同款）
+  const args = [bin, "--profile", profile, "--no-open"]; // 窗口由本程序打开，内核别抢开浏览器
   // 【B22】环境隔离：先把所有 DSH_* 清掉，再只设 DSH_HOME（白名单重建）。
   //
   // 为什么不能只靠"覆盖"：原来写 {...process.env, DSH_HOME: x}，
@@ -56,7 +56,7 @@ function spawnKernel({ kernelDir, dshHome, profile = "web", port, log = () => {}
   proc.stderr?.on("data", d => log(`[kernel:err] ${String(d).trim()}`));
   proc.on("exit", (code, signal) => {
     log(`[kernel-runner] 内核退出 code=${code} signal=${signal}`);
-    if (onServerDiedRef.fn) onServerDiedRef.fn({ code, signal }); // EAC 同款：宿主决定恢复页/静默
+    if (onServerDiedRef.fn) onServerDiedRef.fn({ code, signal }); // 由宿主决定如何恢复
   });
   // 端口只是初始偏好，真实监听端口以内核 stdout 报出的 URL 为准
   const httpUrl = `http://127.0.0.1:${port || 3080}`;

@@ -130,9 +130,7 @@ fn installed_kernels() -> Vec<String> {
     // 2) 程序目录内的 kernels/
     scan(&root.join("kernels"), &mut out);
 
-    // 【已移除】原第 3 层是 EAC_LAUNCHER_HOME/kernels/ 兜底。
-    // 删除理由：项目已与 EAC 解耦，且开源后源码可见 —— 留着这段会让人怀疑
-    // 仍在借用 EAC，而 README 又没说明。宁可不提供这点便利，也不留歧义。
+    // 内核发现只查本项目自己的位置：程序目录、数据根同级、平台目录、npm 全局。
     // 影响：依赖它找内核的用户改用 DSH_LOCAL_SHELL_KERNEL=<目录>，
     //       或把内核放进 <程序目录>/kernels/。
 
@@ -1710,7 +1708,7 @@ fn main() {
                                         } else {
                                             // 【修正2】不要在 cmd /k 后拼 inner 字符串：
                                             // 嵌套引号会被 cmd 当字面量，node 收到的是拼错的路径
-                                            // （实测报 Cannot find module '...\"D:\Apps\EAC\...bin.js"'）。
+                                            // （实测报 Cannot find module，引号被嵌套吃掉）。
                                             // 改为写临时 bat（CRLF 换行），再 start 该 bat，彻底绕开引号地狱。
                                             match write_command_bat(&dsh_home, &bin) {
                                                 Ok(bat) => {

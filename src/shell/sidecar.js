@@ -10,7 +10,7 @@ const path = require("node:path");
 const { discoverKernelDir } = require("./kernel-locator");
 const { ensureKernel } = require("./kernel-runner");
 const { startHealthWatch } = require("./health-watch");
-// 【脱离 EAC】不再向任何外部启动器登记实例。复连探测改读本项目自己的 runtime/shell-state.json。
+// 不复向任何外部启动器登记实例。复连探测只读本项目自己的 runtime/shell-state.json。
 
 const INSTANCE_NAME = "DSH-Local-Shell";
 const log = m => console.error(`[sidecar] ${m}`); // stdout 专供协议帧，日志走 stderr
@@ -42,7 +42,7 @@ function resolveDataRoot(env) {
 
 /**
  * 复连探测：读上一轮自己写的 runtime/shell-state.json，取真实端口。
- * 【脱离 EAC】原先从 EAC 的 state.json 读，现在只读自己的文件——零外部依赖。
+ * 只读自己的状态文件——零外部依赖。
  * 读不到 / 格式不对 → 返回 null，走正常拉起流程。
  */
 function findOwnRunningInstance(projectRoot) {
@@ -197,7 +197,7 @@ async function main() {
   }
   const workspace = process.cwd();
 
-  // 3) 【脱离 EAC】不再向任何外部启动器登记实例。本壳独立运行，不给别人写数据。
+  // 3) 不向任何外部启动器登记实例。本程序独立运行，不给别人写数据。
 
   // 4) 复连或拉起内核（生命周期墙）。复连端口读本项目自己的 shell-state.json（上一轮真实端口），不写死
   const projectRoot = path.resolve(__dirname, "..", "..");

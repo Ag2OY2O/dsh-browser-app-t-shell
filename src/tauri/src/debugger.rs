@@ -631,7 +631,7 @@ fn render_status() -> String {
     }
 
     out.push_str("\r\n[环境变量]\r\n");
-    // 只列本项目自己的变量（不再含 EAC_LAUNCHER_HOME —— 项目已与 EAC 解耦）
+    // 只列本项目自己的变量
     for k in ["DSH_LOCAL_SHELL_DATA_ROOT", "DSH_LOCAL_SHELL_KERNEL", "DSH_SHELL_BROWSER"] {
         let v = std::env::var(k).unwrap_or_else(|_| "(未设置)".into());
         let shown = if v.chars().count() > 54 {
@@ -1043,7 +1043,7 @@ unsafe fn set_ws_buttons_enabled(h: Hwnd, enabled: bool) {
 
 /// 【A6-2b】按「扫描状态 + 选中状态」统一刷新工作区按钮。
 ///
-/// 三条规则（用户 2026-11-21 明确要求）：
+/// 三条规则：
 ///  1. 扫描进行中 → 除「重新扫描」外全部禁用
 ///  2. 扫描完成且**有选中行** → 两个重建按钮可用，否则禁用
 ///  3. 「全选」在「全选 ⇄ 取消全选」之间切换；无真实行时禁用
@@ -1442,8 +1442,7 @@ pub fn open_dsh_command_terminal() -> Result<(), String> {
 
 /// 环境变量报告：列出本项目相关的变量及来源。
 fn format_environment_report() -> String {
-    // 【只列本项目自己的变量】不再包含 EAC_LAUNCHER_HOME 等外部变量。
-    // 项目已与 EAC 解耦，界面上留着它既暴露历史耦合，也让人误以为还要依赖 EAC。
+    // 【只列本项目自己的变量】不显示任何外部启动器的变量。
     // 用户明确要求：只扫和本项目相关的环境变量，其余扫不着也不该扫。
     let vars = crate::envedit::OWN_VARS;
 
@@ -1477,7 +1476,7 @@ fn format_environment_report() -> String {
     // 「不替用户设置」原指安装时不偷偷写环境变量 —— 这条仍成立，但与下文矛盾，
     //   现在编辑功能已实现，改成说明「只在你明确操作时才写」。
     // 「本页不修改任何东西」「编辑功能尚未实现」—— 已实现，删掉。
-    // EAC 那条 —— 变量已从列表移除，说明也一并删掉。
+    // 对应变量已从列表移除，说明也一并删掉。
     msg.push_str("  · 本项目安装时不会自动写入任何环境变量；只有你在这里点「确定」才会写。\n");
     msg.push_str("  · 改动只影响【当前用户】（HKCU\\Environment），系统级变量与其他用户不受影响。\n");
     msg.push_str("  · 修改后新开的程序会看到新值；已运行的程序（含本壳）不受影响，需重启才生效。\n");
@@ -1767,7 +1766,7 @@ fn run_prune_sessions(dry: bool, ids: &[String]) -> Result<serde_json::Value, St
 /// 为什么要统一：原先 5 处各写各的，其中 4 处只有原始 OS 错误（如 "os error 2"），
 /// 用户看不出该干什么。正确做法是告诉用户「重跑安装程序，它会引导装 Node」。
 ///
-/// 责任边界（用户 2026-11-27 确定）：
+/// 责任边界：
 ///   首次运行引导（--first-run）负责询问并安装 Node（装到系统，通用组件）
 ///   壳启动时若仍缺 Node，只明确报错并指引用户重跑安装程序
 pub fn node_error_hint(e: &std::io::Error) -> String {
@@ -1783,7 +1782,7 @@ pub fn node_error_hint(e: &std::io::Error) -> String {
 /// 【B02】读内核声明的 Node 版本要求，与当前 Node 版本比对。
 ///
 /// 为什么运行时查而不是写死：内核 package.json 的 engines 字段随内核版本变，
-/// 写死会让壳在内核升级后误判（用户 2026-11-27 指出应运行时查）。
+/// 写死会让壳在内核升级后误判，必须运行时查。
 ///
 /// 返回 Ok(()) = 满足或内核没声明；Err(提示) = 不满足，提示里写明要求/当前/怎么办。
 /// 本函数不启动内核，只读文件，所以不会因 Node 缺失而卡死。
@@ -3171,7 +3170,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                             }
                         }
                         IDC_ACT_ENV => {
-                            // 【A6-4 重做】列表式编辑面板（用户 2026-11-23 要求）：
+                            // 列表式编辑面板：
                             // 一屏列出本项目全部变量 + 当前值 + 右侧输入框 + 清空按钮。
                             // 留空 = 不改；点「清空」只是标记；点「确定」列全部修改二次确认后才执行。
                             set_act_output(h, &format_environment_report());
