@@ -348,6 +348,12 @@ fn main() {
     // [5][6] 替换
     match replace_executables(&extract_dir) {
         Ok(()) => {
+            // 【必须】把新版本写回 manifest，否则下次运行又判定"有更新"，无限重复
+            let inst = install_dir();
+            match write_manifest_version(&inst, &latest) {
+                Ok(()) => log(&format!("manifest 已更新为 {}", latest)),
+                Err(e) => log(&format!("警告：manifest 写回失败（{}），下次可能重复更新", e)),
+            }
             log(&format!("更新完成：{} -> {}", cur_tag, latest));
             log("请重新启动程序以使用新版本");
         }
@@ -360,4 +366,29 @@ fn main() {
 
     let _ = std::fs::remove_dir_all(&tmp);
     std::process::exit(0);
+}
+/// 更新完成后把 manifest.json 的版本号改掉。
+///
+/// 【为什么必须做】不写回的话下次运行 update.exe 还认为自己是旧版本，
+/// 又下载又替换一遍——无限重复更新。实测更新完 manifest 仍是 0.0.9。
+///
+/// 失败不致命（日志记录后继续），但会导致下次重复更新，所以要尽量做成。
+fn write_manifest_version(dir: &std::path::Path, tag: &str) -> Result<(), String> {
+    let p = dir.join("manifest.json");
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("读不到 manifest.json：{}", e))?;
+    let mut v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("manifest.json 不是合法 JSON：{}", e))?;
+
+    // tag 形如 v0.1.0；版本号去掉前导 v
+    let version = tag.trim_start_matches('v').to_string();
+    v["program"]["version"] = serde_json::Value::String(version);
+    v["program"]["releaseTag"] = serde_json::Value::String(tag.to_string());
+
+    let out = serde_json::to_string_pretty(&v).map_err(|e| format!("序列化失败：{}", e))?;
+
+    // 原子写：先写 .tmp 再改名，避免写一半把 manifest 弄坏
+    let tmp = dir.join("manifest.json.tmp");
+    std::fs::write(&tmp, out.as_bytes()).map_err(|e| format!("写临时文件失败：{}", e))?;
+    std::fs::rename(&tmp, &p).map_err(|e| format!("改名失败：{}", e))?;
+    Ok(())
 }
