@@ -70,7 +70,7 @@ fn shell_state_paths() -> Result<(String, String), String> {
 
     let text = std::fs::read_to_string(&path).map_err(|e| {
         format!(
-            "读不到壳状态文件：\n{}\n\n原因：{}\n\n请先正常启动一次壳（让 sidecar 写入状态）。",
+            "读不到程序状态文件：\n{}\n\n原因：{}\n\n请先正常启动一次程序（让 sidecar 写入状态）。",
             path.display(),
             e
         )
@@ -275,7 +275,7 @@ pub fn check_kernel_update() -> (String, String) {
         (Ok(l), Ok(r)) => {
             if r > l {
                 format!(
-                    "发现新内核：{} → {}\n\n{}\n远端最高：{}（通道 {}）\n\n安装方式：把新版本放进 <程序目录>/kernels/<版本>/，\n或用 DSH_LOCAL_SHELL_KERNEL 指向它，重启本壳即可自动识别。\n\n【各通道说明】\n{}",
+                    "发现新内核：{} → {}\n\n{}\n远端最高：{}（通道 {}）\n\n安装方式：把新版本放进 <程序目录>/kernels/<版本>/，\n或用 DSH_LOCAL_SHELL_KERNEL 指向它，重启本程序即可自动识别。\n\n【各通道说明】\n{}",
                     local, best_ver, current_line, best_ver, best_channel, all.join("\n")
                 )
             } else if r == l {
@@ -494,7 +494,7 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
         format!("临时目录改名失败，已清理：{}", e)
     })?;
 
-    Ok(format!("已安装 {} 到：\n{}\n\n重启壳后即可使用新版本。", version, dest.display()))
+    Ok(format!("已安装 {} 到：\n{}\n\n重启程序后即可使用新版本。", version, dest.display()))
 }
 
 /// 用系统 MessageBox 展示结果。Tauri 2 无内置 dialog 模块，走 PowerShell 最省依赖。
@@ -1645,7 +1645,7 @@ fn main() {
                                 // URL 过期或内核已死：不要开空窗口
                                 show_message_box(
                                     "DSH 内核没在运行",
-                                    "页面地址已失效（内核进程不在）。\n\n请退出壳后重新启动，让它重新拉起内核。",
+                                    "页面地址已失效（内核进程不在）。\n\n请退出程序后重新启动，让它重新拉起内核。",
                                 );
                             }
                             None => {
@@ -1664,6 +1664,12 @@ fn main() {
                             // 不先弹"检查中"：MessageBox 是模态的，会挡住后续查询；
                             // 靠 Invoke-RestMethod -TimeoutSec 12 做超时保护。
                             std::thread::spawn(move || {
+                                // 【内核不存在分支】没内核时只返回提示、拿不到版本号。
+                                // 走专用路径：问用户要不要装最新版。
+                                if installed_kernels().is_empty() {
+                                    offer_install_kernel_when_missing();
+                                    return;
+                                }
                                 let (title, msg, target) = check_kernel_update_structured();
                                 show_message_box(&title, &msg);
 
@@ -1703,7 +1709,7 @@ fn main() {
                                         if !std::path::Path::new(&bin).exists() {
                                             show_message_box(
                                                 "管理 dsh 命令",
-                                                &format!("找不到内核入口：\n{}\n\n请先启动一次壳或重装内核。", bin),
+                                                &format!("找不到内核入口：\n{}\n\n请先启动一次程序或重装内核。", bin),
                                             );
                                         } else {
                                             // 【修正2】不要在 cmd /k 后拼 inner 字符串：
@@ -1731,7 +1737,7 @@ fn main() {
                                 let Ok((_, home)) = shell_state_paths() else {
                                     show_message_box(
                                         "检查工作区",
-                                        "读不到壳状态文件，无法定位数据根。\n\n请先正常启动一次壳。",
+                                        "读不到程序状态文件，无法定位数据根。\n\n请先正常启动一次程序。",
                                     );
                                     return;
                                 };
@@ -1844,11 +1850,11 @@ fn main() {
                                 .unwrap_or(0);
                             let body = if unfinished > 0 {
                                 format!(
-                                    "还有 {} 个任务没有跑完。\n\n这会停掉内核、sidecar 和壳本身，然后重新拉起。\n已打开的 DSH 窗口会失效，需要重新打开。",
+                                    "还有 {} 个任务没有跑完。\n\n这会停掉内核、sidecar 和主程序本身，然后重新拉起。\n已打开的 DSH 窗口会失效，需要重新打开。",
                                     unfinished
                                 )
                             } else {
-                                "这会停掉内核、sidecar 和壳本身，然后重新拉起。\n\n已打开的 DSH 窗口会失效，需要重新打开。".to_string()
+                                "这会停掉内核、sidecar 和主程序本身，然后重新拉起。\n\n已打开的 DSH 窗口会失效，需要重新打开。".to_string()
                             };
                             if !debugger::ask_keyword_confirm(&body, "ALL") {
                                 debugger::log_line("[shell] 用户取消：全部重启");
@@ -1860,7 +1866,7 @@ fn main() {
                                     Ok(exe) => {
                                         // 【时序关键】必须先释放单实例锁，再启动新进程。
                                         // 否则新进程会被自己的锁挡住 → 只激活窗口就退出 →
-                                        // "重启壳"看起来点了没反应，工作区检查也不会重跑。
+                                        // "重启程序"看起来点了没反应，工作区检查也不会重跑。
                                         debugger::release_shell_single_instance();
 
                                         let ok = shell_execute(&exe.to_string_lossy());
@@ -1871,12 +1877,12 @@ fn main() {
                                             std::process::exit(0);
                                         } else {
                                             show_message_box(
-                                                "重启壳失败",
-                                                "无法启动新的壳进程，本次不重启（避免退出后起不来）。",
+                                                "重启程序失败",
+                                                "无法启动新的程序进程，本次不重启（避免退出后起不来）。",
                                             );
                                         }
                                     }
-                                    Err(e) => show_message_box("重启壳失败", &format!("取自身路径失败：{}", e)),
+                                    Err(e) => show_message_box("重启程序失败", &format!("取自身路径失败：{}", e)),
                                 }
                             }
                         }
@@ -2022,7 +2028,7 @@ fn main() {
             *state_for_setup.sidecar_pid.lock().unwrap() = Some(sidecar_pid);
 
             // 把 sidecar 纳入 Job：壳亡 → Job 句柄关闭 → sidecar 与它派生的内核一起被系统杀掉。
-            // 这是"壳被强杀也不留孤儿"的唯一可靠机制（轮询父进程 PID 不可靠，PID 会被复用）。
+            // 这是"主程序被强杀也不留孤儿"的唯一可靠机制（轮询父进程 PID 不可靠，PID 会被复用）。
             if job_ok && !debugger::assign_to_job(sidecar_pid) {
                 debugger::log_line(&format!("[shell] 警告：sidecar pid={} 未能纳入 Job Object", sidecar_pid));
             }
@@ -2081,7 +2087,7 @@ fn main() {
                 ensure_workspaces_dir();
 
                 let Ok((_, home)) = shell_state_paths() else {
-                    workspace_log("跳过检查：读不到壳状态，无法定位数据根");
+                    workspace_log("跳过检查：读不到程序状态，无法定位数据根");
                     return;
                 };
                 let res = check_workspaces(&home);
@@ -2139,11 +2145,18 @@ fn main() {
                 let mut found: Option<String> = None;
                 for _ in 0..180 {
                     // 先看 sidecar 有没有报错；有就立刻中止
-                    if let Ok(g) = err_ref.lock() {
-                        if let Some(msg) = g.as_ref() {
-                            show_message_box("无法启动 DSH", msg);
+                    let err_msg: Option<String> = err_ref.lock().ok().and_then(|g| g.clone());
+                    if let Some(msg) = err_msg {
+                        // 【内核缺失分支】检测不到内核时问要不要装，
+                        // 点是→自动装；点否→结束进程（不留空壳挂在托盘里）。
+                        if msg.contains("未发现可用的 DSH 内核") {
+                            if !offer_install_kernel_when_missing() {
+                                std::process::exit(1);
+                            }
                             return;
                         }
+                        show_message_box("无法启动 DSH", &msg);
+                        return;
                     }
                     let is_fresh = std::fs::metadata(&persist_path)
                         .and_then(|m| m.modified())
@@ -2245,5 +2258,68 @@ mod kernel_dir_tests {
         // 传文件路径而不是目录
         assert!(!looks_like_kernel_dir(&f));
         let _ = fs::remove_dir_all(&d);
+    }
+}
+/// 【内核缺失专用】没有内核时，查远端最新版本并询问是否安装。
+///
+/// 为什么不复用 check_kernel_update_structured：那个函数在「本地没内核」时
+/// 直接返回一段提示文案就结束了，根本不会去查远端，拿不到可安装的版本号。
+/// 所以这里单独走一条「先查远端、再问用户」的路径。
+pub fn offer_install_kernel_when_missing() -> bool {
+    let latest = match remote_versions() {
+        Ok(channels) => channels
+            .iter()
+            .filter_map(|(_, v)| semver::Version::parse(v).ok().map(|p| (v.clone(), p)))
+            .max_by(|a, b| a.1.cmp(&b.1))
+            .map(|(v, _)| v),
+        Err(e) => {
+            show_message_box("检查内核版本失败", &format!("连不上 npm，无法获取内核版本。
+
+{}
+
+可手动把内核放进 <程序目录>/kernels/<版本>/ 后重试。", e));
+            return false;
+        }
+    };
+    let Some(latest) = latest else {
+        show_message_box("检查内核版本失败", "npm 上没有可用的内核版本。
+
+可手动把内核放进 <程序目录>/kernels/<版本>/ 后重试。");
+        return false;
+    };
+
+    let ask = format!(
+        "没有找到任何已安装的内核，本程序需要它才能运行。
+
+检测到 npm 上最新版本是 {}。
+
+现在自动下载安装吗？
+· 会下载到 <程序目录>/kernels/<版本>/
+· 依赖较多，可能需要几分钟
+· 期间请勿关闭程序
+
+不安装的话，也可以自己把内核放进去后重新启动。",
+        latest
+    );
+    if !crate::aumid::ask_yes_no("未找到内核", &ask) {
+        return false;
+    }
+
+    show_message_box("正在安装内核", &format!("开始安装内核 {}。
+
+安装期间请勿关闭程序，装完会弹窗告知结果。", latest));
+    match install_kernel_version(&latest) {
+        Ok(ok) => {
+            show_message_box("安装完成", &format!("{}
+
+请重新启动程序以使用新内核。", ok));
+            true
+        }
+        Err(e) => {
+            show_message_box("安装失败", &format!("{}
+
+可手动把内核放进 <程序目录>/kernels/<版本>/ 后重试。", e));
+            false
+        }
     }
 }

@@ -61,6 +61,7 @@ const IDC_ACT_CLEAN: i32 = 6008;
 const IDC_ACT_PRUNE: i32 = 6009;
 // 【A14-2】立即体检（单次探活，一级操作）
 const IDC_ACT_HEALTH: i32 = 6010;
+const IDC_ACT_CLOSE_SELF: i32 = 6011;   // 关闭调试后台（本进程）
 const CHILD_LOG: i32 = 2002;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 // EDIT 多行只读 + 垂直滚动（阶段 1 的日志区）
@@ -535,7 +536,7 @@ unsafe fn start_scan_at(h: Hwnd, target: String, writable: Option<bool>) {
 }
 
 const WND_CLASS: &str = "DshShellDebuggerWnd";
-const WND_TITLE: &str = "DSH 壳调试后台";
+const WND_TITLE: &str = "DSH 调试后台";
 const MUTEX_NAME: &str = "Global\\DshShellDebuggerSingleInstance";
 
 fn force_foreground(h: Hwnd) {
@@ -600,7 +601,7 @@ fn render_status() -> String {
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
     {
         Some(v) => {
-            out.push_str("[壳状态]\r\n");
+            out.push_str("[运行状态]\r\n");
             let addr = v["url"].as_str()
                 .and_then(|u| u.split("//").nth(1))
                 .and_then(|x| x.split('/').next())
@@ -619,7 +620,7 @@ fn render_status() -> String {
             let reused = v["reused"].as_bool().unwrap_or(false);
             out.push_str(&format!("  就绪耗时: {}{}\r\n", ready_txt, if reused { "（复用）" } else { "" }));
         }
-        None => out.push_str("[壳状态] 状态文件不存在或格式不识别（已跳过，不影响其他功能）\r\n"),
+        None => out.push_str("[运行状态] 状态文件不存在或格式不识别（已跳过，不影响其他功能）\r\n"),
     }
 
     if let Some(v) = std::fs::read_to_string(root.join("runtime/window-handle.json"))
@@ -652,7 +653,7 @@ fn render_status() -> String {
     }
 
     // === 壳进程状态 ===
-    out.push_str("\r\n[壳进程]\r\n");
+    out.push_str("\r\n[主程序进程]\r\n");
     match find_shell_pid() {
         Some(pid) => {
             out.push_str(&format!("  pid = {}\r\n", pid));
@@ -660,7 +661,7 @@ fn render_status() -> String {
                 out.push_str(&format!("  内存 = {:.1} MB   线程 = {}\r\n", ws, thr));
             }
         }
-        None => out.push_str("  未发现运行中的壳\r\n"),
+        None => out.push_str("  未发现运行中的主程序\r\n"),
     }
 
     out.push_str(&format!("\r\n[调试后台] PID = {}\r\n", unsafe { GetCurrentProcessId() }));
@@ -1314,7 +1315,7 @@ pub fn ask_keyword_confirm(body: &str, keyword: &str) -> bool {
     let title = match keyword {
         "ALL" => "确认全部重启",
         "RESTART" => "确认重启内核",
-        "SHELL" => "确认重启壳",
+        "SHELL" => "确认重启程序",
         "ENV" => "确认修改环境变量",
         "DELETE" => "确认删除",
         _ => "请确认操作",
@@ -1378,7 +1379,7 @@ fn dsh_command_status() -> String {
 
     if kernel_dir.is_empty() {
         msg.push_str("读不到内核路径（runtime/shell-state.json 缺失或不完整）。\n\n");
-        msg.push_str("请先正常启动一次壳，让 sidecar 写入状态。\n");
+        msg.push_str("请先正常启动一次程序，让 sidecar 写入状态。\n");
         return msg;
     }
 
@@ -1412,7 +1413,7 @@ pub fn open_dsh_command_terminal() -> Result<(), String> {
             v["kernelDir"].as_str().unwrap_or("").to_string(),
             v["dshHome"].as_str().unwrap_or("").to_string(),
         ),
-        None => return Err("读不到壳状态文件，请先正常启动一次壳。".to_string()),
+        None => return Err("读不到程序状态文件，请先正常启动一次程序。".to_string()),
     };
     if kernel_dir.is_empty() {
         return Err("状态文件缺少 kernelDir。".to_string());
@@ -1479,7 +1480,7 @@ fn format_environment_report() -> String {
     // 对应变量已从列表移除，说明也一并删掉。
     msg.push_str("  · 本项目安装时不会自动写入任何环境变量；只有你在这里点「确定」才会写。\n");
     msg.push_str("  · 改动只影响【当前用户】（HKCU\\Environment），系统级变量与其他用户不受影响。\n");
-    msg.push_str("  · 修改后新开的程序会看到新值；已运行的程序（含本壳）不受影响，需重启才生效。\n");
+    msg.push_str("  · 修改后新开的程序会看到新值；已运行的程序（含本程序）不受影响，需重启才生效。\n");
     msg.push_str("  · 每次修改都会先列出全部改动并二次确认，可以随时取消。\n");
     msg
 }
@@ -2429,7 +2430,8 @@ fn page_of_control(id: i32) -> Option<i32> {
         | IDC_WS_SCAN_CUSTOM | IDC_WS_SCAN_BROWSE => Some(TAB_WORKSPACE),
         CHILD_STATE | IDC_ACT_RECONNECT | IDC_ACT_RESTART | IDC_ACT_OUTPUT
         | IDC_ACT_UPDATE | IDC_ACT_DSHCMD | IDC_ACT_OPENUI | IDC_ACT_ENV
-        | IDC_ACT_CLEAN | IDC_ACT_PRUNE | IDC_ACT_HEALTH => Some(TAB_ACTIONS),
+        | IDC_ACT_CLEAN | IDC_ACT_PRUNE | IDC_ACT_HEALTH
+        | IDC_ACT_CLOSE_SELF => Some(TAB_ACTIONS),
         _ => None,
     }
 }
@@ -2633,6 +2635,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 mk_act_btn("清理运行时垃圾", IDC_ACT_CLEAN, 22, 184, 220);
                 mk_act_btn("清理空壳会话", IDC_ACT_PRUNE, 254, 184, 220);
                 mk_act_btn("立即体检", IDC_ACT_HEALTH, 486, 184, 180);
+                mk_act_btn("关闭调试后台", IDC_ACT_CLOSE_SELF, 22, 226, 220);
 
                 // 操作结果显示区（可滚动，因为 sidecar 输出可能很长）
                 let act_out = CreateWindowExW(
@@ -3090,6 +3093,11 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                 }
                             }
                         }
+                        IDC_ACT_CLOSE_SELF => {
+                            // 与托盘「关闭调试后台」同一行为：结束本调试进程。
+                            // 壳进程与内核不受影响（调试后台是独立进程）。
+                            std::process::exit(0);
+                        }
                         IDC_ACT_HEALTH => {
                             // 【A14-2】立即体检：单次探活，一级操作（零风险，不弹确认）。
                             // 不等 60 秒定时器，立刻看内核当前是否响应。
@@ -3146,7 +3154,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                 }
                                 None => set_act_output(
                                     h,
-                                    "❌ 读不到内核地址。\n\n请先在托盘点「重连内核」，或重启壳。\n",
+                                    "❌ 读不到内核地址。\n\n请先在托盘点「重连内核」，或重启程序。\n",
                                 ),
                             }
                         }
@@ -3165,7 +3173,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                 }
                                 None => set_act_output(
                                     h,
-                                    "❌ 读不到内核地址。\n\n请先在托盘点「重连内核」，或重启壳。\n",
+                                    "❌ 读不到内核地址。\n\n请先在托盘点「重连内核」，或重启程序。\n",
                                 ),
                             }
                         }
