@@ -41,7 +41,18 @@ function spawnKernel({ kernelDir, dshHome, profile = "web", port, log = () => {}
   }
   // 白名单重建：只给数据根，其他 DSH_* 一律不传
   env.DSH_HOME = dshHome;
-  log(`[kernel-runner] spawn: node ${args.join(" ")} (DSH_HOME=${dshHome})`);
+  // 【B23】把内核的第二个全局数据根也钉在项目内。
+  //
+  // 内核认两个"用户级"根：
+  //   DSH_HOME         —— 内核自己的数据（profile / 会话 / 插件），已由上面指向 data/
+  //   DSH_AGENTS_HOME  —— 跨 Agent 共享的配置根，默认 ~/.agents，会读它的 AGENTS.md 与 skills/
+  //
+  // 第二个根内核**故意**放在 DSH_HOME 外面（dsh-home-paths README 明说：那个根是共享的，
+  // 所以不跟内核数据根走）。代价是本机 ~/.agents 会被扫到——那不在项目目录内，便携性失效。
+  // 解法就是在启动时显式覆盖：数据根跟着 DSH_HOME 走，不再碰用户家目录。
+  // 前置条件已核对：data/profiles 里没有显式配 agentsHome（若有，configured 优先级更高会盖掉本变量）。
+  env.DSH_AGENTS_HOME = path.join(dshHome, "agents");
+  log(`[kernel-runner] spawn: node ${args.join(" ")} (DSH_HOME=${dshHome}, DSH_AGENTS_HOME=${env.DSH_AGENTS_HOME})`);
   // detached=false：跟 sidecar 同生命周期；shell 端用进程组管理做「壳死内核活」——
   // Windows 下由壳（Tauri）负责 taskkill /T，sidecar 崩了内核由 OS 孤儿化继续跑（复连逻辑见 ensureKernel）
   const onServerDiedRef = { fn: onServerDied };
