@@ -240,7 +240,19 @@ async function main() {
   }
 }
 
-main().catch(e => {
-  process.stdout.write(JSON.stringify({ event: "error", message: String(e?.message || e) }) + "\n");
-  process.exit(1);
-});
+// 【P3】只有被直接执行时才跑 main()。
+// 被 require 时只导出纯函数供测试用——否则测试一 import 就会真的去拉内核。
+if (require.main === module) {
+  main().catch(e => {
+    process.stdout.write(JSON.stringify({ event: "error", message: String(e?.message || e) }) + "\n");
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  resolveDataRoot,
+  findOwnRunningInstance,
+  platformFallback,
+  acquireSidecarLock,
+  isSidecarAlive,
+};

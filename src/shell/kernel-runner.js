@@ -524,4 +524,8 @@ async function killTree(pid, log = () => {}) {
   }
 }
 
-module.exports = { spawnKernel, probeHttp, waitForReady, ensureKernel, killTree };
+module.exports = {
+  spawnKernel, probeHttp, waitForReady, ensureKernel, killTree,
+  // 以下为可测试的纯函数/锁（P3）：导出给 node:test 用，不改变运行时行为
+  canBindPort, pickPort, acquireKernelLock, isNodeAlive,
+};

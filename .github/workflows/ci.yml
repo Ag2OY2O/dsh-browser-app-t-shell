@@ -80,3 +80,17 @@ jobs:
             echo "checking $f"
             node --check "$f"
           done
+
+  # 【P3】shell 编排逻辑的单元测试（P3 新增）
+  # 只测纯逻辑与锁语义，不拉起真实内核。
+  shell-unit:
+    name: shell (unit tests)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Unit tests
+        shell: bash
+        run: node --test 'src/shell/__tests__/*.test.js'
