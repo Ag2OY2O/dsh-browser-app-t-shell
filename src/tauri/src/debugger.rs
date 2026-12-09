@@ -62,6 +62,8 @@ const IDC_ACT_PRUNE: i32 = 6009;
 // 【A14-2】立即体检（单次探活，一级操作）
 const IDC_ACT_HEALTH: i32 = 6010;
 const IDC_ACT_CLOSE_SELF: i32 = 6011;   // 关闭调试后台（本进程）
+// 【P1】检查程序自身更新（与 6004 的"检查内核更新"不同）
+const IDC_ACT_SELF_UPDATE: i32 = 6012;
 const CHILD_LOG: i32 = 2002;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 // EDIT 多行只读 + 垂直滚动（阶段 1 的日志区）
@@ -2409,8 +2411,11 @@ unsafe fn relayout(h: Hwnd, w: i32, ht: i32) {
     place(IDC_ACT_CLEAN, cx, y3, col_w, 32);
     place(IDC_ACT_PRUNE, cx + col_w + 12, y3, col_w, 32);
     place(IDC_ACT_HEALTH, cx + (col_w + 12) * 2, y3, col_w, 32);
+    // 【P1】第 4 行：检查程序更新（单独一行，避免和内核更新混淆）
+    let y4 = cy + 176;
+    place(IDC_ACT_SELF_UPDATE, cx, y4, col_w, 32);
     // 输出区填满剩余高度
-    let out_y = y3 + 40;
+    let out_y = y4 + 40;
     let out_h = (cy + ch - out_y - 8).max(100);
     place(IDC_ACT_OUTPUT, cx, out_y, cw, out_h);
 
@@ -2431,7 +2436,7 @@ fn page_of_control(id: i32) -> Option<i32> {
         CHILD_STATE | IDC_ACT_RECONNECT | IDC_ACT_RESTART | IDC_ACT_OUTPUT
         | IDC_ACT_UPDATE | IDC_ACT_DSHCMD | IDC_ACT_OPENUI | IDC_ACT_ENV
         | IDC_ACT_CLEAN | IDC_ACT_PRUNE | IDC_ACT_HEALTH
-        | IDC_ACT_CLOSE_SELF => Some(TAB_ACTIONS),
+        | IDC_ACT_CLOSE_SELF | IDC_ACT_SELF_UPDATE => Some(TAB_ACTIONS),
         _ => None,
     }
 }
@@ -2636,6 +2641,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 mk_act_btn("清理空壳会话", IDC_ACT_PRUNE, 254, 184, 220);
                 mk_act_btn("立即体检", IDC_ACT_HEALTH, 486, 184, 180);
                 mk_act_btn("关闭调试后台", IDC_ACT_CLOSE_SELF, 22, 226, 220);
+    mk_act_btn("检查程序更新", IDC_ACT_SELF_UPDATE, 22, 176, 180);
 
                 // 操作结果显示区（可滚动，因为 sidecar 输出可能很长）
                 let act_out = CreateWindowExW(
@@ -3098,7 +3104,15 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                             // 壳进程与内核不受影响（调试后台是独立进程）。
                             std::process::exit(0);
                         }
-                        IDC_ACT_HEALTH => {
+                        IDC_ACT_SELF_UPDATE => {
+                // 【P1】查的是本程序自己的版本（不是内核）。
+                // 放后台线程：网络慢时不能卡住调试后台窗口。
+                std::thread::spawn(|| {
+                    crate::selfupdate::check_and_prompt(false);
+                });
+                log_line("[shell] 已触发：检查程序更新");
+            }
+            IDC_ACT_HEALTH => {
                             // 【A14-2】立即体检：单次探活，一级操作（零风险，不弹确认）。
                             // 不等 60 秒定时器，立刻看内核当前是否响应。
                             match read_url_from_shell_state() {

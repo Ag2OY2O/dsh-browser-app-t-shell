@@ -21,6 +21,7 @@ mod dshcmd;
 mod envedit;
 mod first_run;
 mod manifest;
+mod selfupdate;
 mod workspace;
 
 use workspace::{check_workspaces, ensure_workspaces_dir, rebuild_workspaces, workspace_log, RebuildMode, WorkspaceCheckResult};
@@ -1536,6 +1537,37 @@ fn confirm_if_unfinished(action_desc: &str) -> bool {
     }
 }
 
+/// 【P1】给 selfupdate 用的未完成任务数查询。
+///
+/// 复用 count_unfinished_turns，保持与「退出」「重启内核」完全一致的判定口径——
+/// 三处各写一套的话，迟早出现"这点说没任务、那点说有任务"的矛盾。
+pub fn count_unfinished_turns_for_update() -> Option<usize> {
+    shell_state_paths()
+        .ok()
+        .and_then(|(_, home)| count_unfinished_turns(&home))
+}
+
+/// 【P1】更新专用退出：跟托盘「退出」走同一套清理，但不弹任何确认。
+///
+/// 为什么不能复用托盘那段：那段里有 confirm_if_unfinished，
+/// 而更新流程在**前面**已经确认过了，这里再问一次是重复打扰。
+pub fn quit_for_update() -> ! {
+    // 调试后台是独立进程，名字也叫 dsh-local-shell.exe，必须显式收掉
+    let _ = debugger::kill_existing();
+    // 按命令行特征清理 sidecar 与内核。
+    // 不用 sidecar_pid_for_quit 闭包变量：它在 setup 闭包里，本函数取不到；
+    // 而这个特征匹配与托盘退出里的兜底清理完全一致，等效且更稳（PID 可能已失效）。
+    let cleanup = "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | \
+        Where-Object { $_.CommandLine -like '*bin.js*--profile web*' -or $_.CommandLine -like '*sidecar.js*' } | \
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", cleanup])
+        .creation_flags(0x0800_0000)
+        .output();
+    write_exit_marker(true);
+    std::process::exit(0);
+}
+
 /// 不引入 chrono 依赖的极简时间戳（仅供标记文件记录）。
 fn chrono_now() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1603,6 +1635,8 @@ fn main() {
             use tauri::tray::TrayIconBuilder;
             // 第四个参数是 enabled：早先功能未实现，特意置 false 置灰；现已实现，改回 true
             let update_item = MenuItem::with_id(app, "check-update", "检查内核更新", true, None::<&str>)?;
+            // 【P1】与「检查内核更新」并列但语义不同：这条查的是本程序自己的版本
+            let self_update_item = MenuItem::with_id(app, "check-self-update", "检查程序更新", true, None::<&str>)?;
             let dsh_cmd = MenuItem::with_id(app, "dsh-command", "管理 dsh 命令", true, None::<&str>)?;
             // 「重启内核」拆成两项（用户选方案 C）：
             //   reconnect-kernel: 复连已有内核，换 token 重开窗口。零风险，不中断任务。
@@ -1620,7 +1654,7 @@ fn main() {
             let quit_item = MenuItem::with_id(app, "quit", "退出（同时收内核）", true, None::<&str>)?;
             // A5-4：手动触发工作区检查。启动时已自动跑一次，这里给用户主动复查的入口。
             let ws_check_item = MenuItem::with_id(app, "check-workspaces", "检查工作区路径", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&update_item, &dsh_cmd, &ws_check_item, &reconnect_item, &force_restart_item, &restart_shell_item, &debugger_open, &debugger_close, &reload_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&self_update_item, &update_item, &dsh_cmd, &ws_check_item, &reconnect_item, &force_restart_item, &restart_shell_item, &debugger_open, &debugger_close, &reload_item, &quit_item])?;
             let tray_for_icon = tray_state.clone();
             let tray_for_menu = tray_state.clone();
             // 退出时需连 sidecar 一起杀（否则内核变孤儿），取出 pid 共享给菜单闭包
@@ -1692,6 +1726,13 @@ fn main() {
                                         }
                                     }
                                 }
+                            });
+                        }
+                        "check-self-update" => {
+                            // 【P1】用户主动点，auto=false：没有新版本也要给反馈。
+                            // 放后台线程，避免网络慢时卡住托盘。
+                            std::thread::spawn(move || {
+                                selfupdate::check_and_prompt(false);
                             });
                         }
                         "dsh-command" => {
@@ -2125,6 +2166,15 @@ fn main() {
 
             // 本次运行开始：先标记为"未干净退出"，正常退出时才翻转
             write_exit_marker(false);
+
+            // 【P1】启动时检查程序自身更新。
+            // 放后台线程 + 延迟 20 秒：刚开机时用户正在等界面，
+            // 这时候弹更新框会挡住他要做的事。等界面开好了再问。
+            // auto=true：没有新版本时安静，且尊重「今日不再提醒」。
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                crate::selfupdate::check_and_prompt(true);
+            });
 
             // ③ 等内核就绪 → 用 Tabbit 打开（形态 A：不建 WebView2 窗口）
             let persist_path = debugger::project_root().join("runtime/shell-state.json");

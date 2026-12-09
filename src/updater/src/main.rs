@@ -286,6 +286,54 @@ fn replace_executables(extract_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 【等待主程序退出】轮询同名进程，直到它消失或超时。
+///
+/// 为什么不用 Wait-Process：它按 PID 等；但主程序重启后 PID 会变，
+/// 而这里要等的是"当前这个正在运行的主程序进程"。
+/// 用 tasklist 按映像名轮询最稳：不依赖 PID，也不会误等新起的进程
+/// （新进程由 update.exe 自己启动，在等待结束之后）。
+fn wait_for_main_exit(timeout_secs: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        let script = "try { $p = Get-Process -Name 'dsh-local-shell' -ErrorAction Stop; if ($p) { 'RUNNING' } } catch { 'GONE' }";
+        let (_ok, out) = ps(script);
+        if out.trim() == "GONE" {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            log(&format!("等待主程序退出超时（{} 秒）", timeout_secs));
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+/// 【重启主程序】更新完成后把新版本拉起来。
+///
+/// 用 detached 方式启动：update.exe 自己马上就要退出，
+/// 不能让它成为主程序的父进程（否则主程序可能跟着被清理）。
+fn restart_main() -> Result<(), String> {
+    let exe = install_dir().join("dsh-local-shell.exe");
+    if !exe.is_file() {
+        return Err(format!("主程序不存在：{}", exe.display()));
+    }
+    let mut cmd = Command::new(&exe);
+    // 不传 --first-run：那是安装后首次配置用的，每次更新都跑会烦人
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS(0x8) | CREATE_NEW_PROCESS_GROUP(0x200)
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+    match cmd.spawn() {
+        Ok(_) => {
+            log("已启动新版本主程序");
+            Ok(())
+        }
+        Err(e) => Err(format!("启动主程序失败：{}", e)),
+    }
+}
+
 fn main() {
     // 【测试入口】--test-replace <解压目录>
     // 只跑替换逻辑，不联网。用于验证自更新三步与回滚。
@@ -305,7 +353,22 @@ fn main() {
         }
     }
 
-    log("=== dsh-updater 启动 ===");
+    // 【--apply：主程序点「更新」后走的正式入口】
+    // 与裸跑的区别：先等主程序退出，替换完再把它拉起来。
+    // 裸跑（不带参数）保留给"程序没开的时候手动更新"。
+    let apply_mode = args.iter().any(|a| a == "--apply");
+    if apply_mode {
+        log("=== dsh-updater 启动（--apply 模式：等主程序退出 → 替换 → 重启）===");
+        // 主程序退出前 update.exe 就起来了，这里等它走。
+        // 超时 120 秒：主程序要收 Job（杀内核）+ 关窗口，正常几秒内完成。
+        if !wait_for_main_exit(120) {
+            log("主程序仍在运行，放弃本次更新（避免替换失败留下半截状态）");
+            std::process::exit(1);
+        }
+        log("主程序已退出，开始更新");
+    } else {
+        log("=== dsh-updater 启动 ===");
+    }
 
     self_heal();
 
@@ -367,7 +430,15 @@ fn main() {
                 Err(e) => log(&format!("警告：manifest 写回失败（{}），下次可能重复更新", e)),
             }
             log(&format!("更新完成：{} -> {}", cur_tag, latest));
-            log("请重新启动程序以使用新版本");
+            if apply_mode {
+                // 更新完自动把程序拉起来（用户明确要求：更新完自动重开）
+                match restart_main() {
+                    Ok(()) => log("已自动重启，本次更新流程结束"),
+                    Err(e) => log(&format!("【需要手动处理】自动重启失败：{}", e)),
+                }
+            } else {
+                log("请重新启动程序以使用新版本");
+            }
         }
         Err(e) => {
             log(&format!("替换失败：{}", e));
