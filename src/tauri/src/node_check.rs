@@ -217,7 +217,18 @@ fn locate_kernel_dir_for_check() -> Option<std::path::PathBuf> {
             .filter(|p| p.is_dir())
             .filter(|p| p.join("node_modules/@deepseek-ai/dsh/package.json").is_file())
             .collect();
-        vs.sort();
+        // 【审核修复 2026-12-10】原来用 vs.sort() 是**字典序**，有 bug：
+        // "0.9.0" > "0.10.0"（逐字符比 '9' > '1'），于是会选中 0.9.0 当"最新"，
+        // 进而去读错版本的 engines.node 要求（本该 >=24 的可能被判成 >=20）。
+        // 改成 semver 感知排序；解析不了的回落到字典序，至少不会 panic。
+        vs.sort_by(|a, b| {
+            let an = a.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let bn = b.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            match (semver::Version::parse(an), semver::Version::parse(bn)) {
+                (Ok(av), Ok(bv)) => av.cmp(&bv),
+                _ => an.cmp(bn),
+            }
+        });
         if let Some(last) = vs.pop() { return Some(last); }
     }
     let p = project_root().join("runtime/shell-state.json");

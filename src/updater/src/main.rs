@@ -334,6 +334,30 @@ fn restart_main() -> Result<(), String> {
     }
 }
 
+/// 【审核修复 2026-12-10】--apply 模式下的统一失败出口。
+///
+/// 为什么需要它：主程序点「更新」后**已经退出**了（wait_for_main_exit 返回 true 才走到这），
+/// 之后无论 manifest 读失败、查版本失败、下载失败、解压失败、替换失败，
+/// 原来的写法都是直接 std::process::exit(1) —— 用户看到的是程序无声无息消失，
+/// 没有窗口、没有对话框、没有任何提示（因为 update.exe 是隐藏启动的）。
+///
+/// 这里统一兜底：失败时把旧版本重新拉起来（旧 exe 此时仍是完好的，
+/// 替换失败会回滚），至少让用户回到可用状态，而不是对着空桌面发呆。
+fn fail_and_exit(msg: &str, apply_mode: bool) -> ! {
+    log(msg);
+    if apply_mode {
+        log("更新失败，尝试拉起原版本以免程序消失");
+        match restart_main() {
+            Ok(()) => log("已恢复原版本"),
+            Err(e) => {
+                log(&format!("【需要手动处理】无法拉起原版本：{}", e));
+                log("请手动运行程序目录下的 dsh-local-shell.exe，或重新运行安装程序");
+            }
+        }
+    }
+    std::process::exit(1);
+}
+
 fn main() {
     // 【测试入口】--test-replace <解压目录>
     // 只跑替换逻辑，不联网。用于验证自更新三步与回滚。
@@ -362,6 +386,7 @@ fn main() {
         // 主程序退出前 update.exe 就起来了，这里等它走。
         // 超时 120 秒：主程序要收 Job（杀内核）+ 关窗口，正常几秒内完成。
         if !wait_for_main_exit(120) {
+            // 主程序还在跑，不重启（它本来就在），只记日志退出
             log("主程序仍在运行，放弃本次更新（避免替换失败留下半截状态）");
             std::process::exit(1);
         }
@@ -375,9 +400,10 @@ fn main() {
     let (cur_ver, cur_tag) = match read_manifest() {
         Some(v) => v,
         None => {
-            log("读不到 manifest.json，无法判断当前版本");
-            log("请重新运行安装程序，或手动下载最新版");
-            std::process::exit(1);
+            fail_and_exit(
+                "读不到 manifest.json，无法判断当前版本。请重新运行安装程序，或手动下载最新版",
+                apply_mode,
+            );
         }
     };
     log(&format!("当前版本：{}（{}）", cur_ver, cur_tag));
@@ -385,10 +411,7 @@ fn main() {
     // [2] 查最新版本
     let latest = match latest_release_tag() {
         Ok(t) => t,
-        Err(e) => {
-            log(&e);
-            std::process::exit(1);
-        }
+        Err(e) => fail_and_exit(&e, apply_mode),
     };
     log(&format!("最新版本：{}", latest));
 
@@ -401,22 +424,19 @@ fn main() {
     let tmp = std::env::temp_dir().join(format!("dsh-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     if let Err(e) = std::fs::create_dir_all(&tmp) {
-        log(&format!("无法创建临时目录：{}", e));
-        std::process::exit(1);
+        fail_and_exit(&format!("无法创建临时目录：{}", e), apply_mode);
     }
     let zip = tmp.join("update.zip");
 
     if let Err(e) = download_zip(&latest, &zip) {
-        log(&e);
         let _ = std::fs::remove_dir_all(&tmp);
-        std::process::exit(1);
+        fail_and_exit(&e, apply_mode);
     }
 
     let extract_dir = tmp.join("extracted");
     if let Err(e) = extract_zip(&zip, &extract_dir) {
-        log(&e);
         let _ = std::fs::remove_dir_all(&tmp);
-        std::process::exit(1);
+        fail_and_exit(&e, apply_mode);
     }
     log(&format!("解压完成：{}", extract_dir.display()));
 
@@ -441,9 +461,8 @@ fn main() {
             }
         }
         Err(e) => {
-            log(&format!("替换失败：{}", e));
             let _ = std::fs::remove_dir_all(&tmp);
-            std::process::exit(1);
+            fail_and_exit(&format!("替换失败：{}", e), apply_mode);
         }
     }
 

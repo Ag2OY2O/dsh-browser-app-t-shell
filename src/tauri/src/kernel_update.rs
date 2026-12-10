@@ -245,8 +245,16 @@ pub fn check_kernel_update_structured() -> (String, String, Option<String>) {
             .map(|(v, _)| v)
     });
 
-    let target = match remote {
-        Some(r) if !local.is_empty() && r != local => Some(r),
+    // 【审核修复 2026-12-10】原来用字符串不等 r != local 判断，有 bug：
+    // 当本地内核比远端所有频道都新时（例如本地 0.3.0、远端最新 0.2.0），
+    // r != local 仍然成立 → 返回一个**更旧**的版本 → 界面提示用户"升级"到旧版，
+    // 与 msg 里"无需操作"自相矛盾。
+    // 正确做法：只在远端**严格大于**本地时才给安装目标。
+    let target = match (remote.as_ref(), semver::Version::parse(&local)) {
+        (Some(r), Ok(l)) => semver::Version::parse(r)
+            .ok()
+            .filter(|p| p > &l)
+            .map(|_| r.clone()),
         _ => None,
     };
     (title, msg, target)
