@@ -22,6 +22,8 @@ mod envedit;
 mod first_run;
 mod kernel_update;
 mod manifest;
+mod node_check;
+mod ops_maint;
 mod selfupdate;
 mod workspace;
 
@@ -1612,7 +1614,7 @@ fn main() {
             //   没有内核      -> sidecar 的 discoverKernelDir 报（列三种指定方式）
             //   有内核但缺 Node -> node_error_hint 报（三步解决办法）
             //   有内核但版本低 -> 这里报（要求版本 + 当前版本）
-            if let Err(msg) = crate::debugger::check_node_version_for_kernel() {
+            if let Err(msg) = crate::node_check::check_node_version_for_kernel() {
                 crate::debugger::log_line(&format!("[preflight] Node 版本不满足：{}", msg));
                 show_message_box("Node.js 版本过低", &msg);
             }
@@ -1620,7 +1622,7 @@ fn main() {
             // 【A13-C】启动时静默清理一次 runtime/ 过期垃圾（截图/临时脚本 >7 天、
             // 备份存档 >30 天；锁/日志/壳状态按白名单永不删）。独立线程，不阻塞托盘与内核。
             std::thread::spawn(|| {
-                crate::debugger::auto_clean_once();
+                crate::ops_maint::auto_clean_once();
             });
 
             // 【托盘秒出·关键】把「预热浏览器 + 启动 sidecar + 等内核 + 开窗」全部放进后台线程。

@@ -1,0 +1,293 @@
+//! 后台运维操作（P4 从 debugger.rs 拆出）。
+//!
+//! 【职责】三组不涉及窗口的运维动作：
+//!   · 管理 dsh 命令（install / remove / status，调 vendor/command-manager.js）
+//!   · 清理 runtime/ 过期垃圾（截图、临时脚本、备份存档）
+//!   · 清理空壳会话（手动挡，不自动跑）
+//!
+//! 【为什么拆出来】这些全是通过 `node ` 跑外部脚本，
+//! 与 Win32 窗口/控件操作毫无关系，留在 debugger 里只是历史包袱。
+//! 它们共用的只有 `log_line` 和 `project_root` 两个工具函数。
+//!
+//! 【安全边界】清理操作一律先 dry-run 列出清单，
+//! 锁文件 / 日志 / 壳状态按白名单永不删（见 run_clean_runtime 内的白名单）。
+
+use std::process::Command;
+
+use crate::debugger::{log_line, project_root};
+// ============ 【A6-8】管理 dsh 命令 ============
+
+/// 调官方 command-manager.js 的 inspect，拿当前命令状态。
+///
+/// vendor 布局（方案 A）：
+///   src/shell/vendor/command-manager.js
+///   src/shell/vendor/runtime/cli/{bin/dsh.cmd, command-path.ps1}
+/// 通过 DSH_MANAGED_ROOT 告诉脚本去哪里找 runtime/cli。
+pub fn inspect_dsh_command() -> Result<crate::dshcmd::CmdState, String> {
+    use std::process::Command;
+
+    let root = project_root();
+    let vendor = root.join("src/shell/vendor");
+    let entry = vendor.join("command-manager.js");
+    if !entry.exists() {
+        return Err(format!("找不到脚本：{}\n\n请确认 src/shell/vendor/ 完整。", entry.display()));
+    }
+
+    let mut cmd = Command::new("node");
+    cmd.arg(&entry).arg("inspect");
+    cmd.env("DSH_MANAGED_ROOT", &vendor);
+    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let out = cmd.output().map_err(|e| crate::node_check::node_error_hint(&e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    // 脚本输出是单行 JSON；但 node 可能先打警告到 stderr，stdout 里应只有 JSON
+    let line = stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with('{'))
+        .ok_or_else(|| {
+            format!(
+                "脚本没有返回 JSON。\n退出码：{:?}\nstderr：\n{}",
+                out.status.code(),
+                stderr.chars().take(600).collect::<String>()
+            )
+        })?;
+
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("JSON 解析失败：{}\n原文：{}", e, line))?;
+
+    if v["ok"].as_bool() != Some(true) {
+        return Err(format!(
+            "脚本报告失败：{}",
+            v["message"].as_str().unwrap_or("（无详细信息）")
+        ));
+    }
+
+    let s = &v["state"];
+    Ok(crate::dshcmd::CmdState {
+        directory: s["directory"].as_str().unwrap_or("").to_string(),
+        owned_directory: s["ownedDirectory"].as_str().unwrap_or("").to_string(),
+        active_command: s["activeCommand"].as_str().unwrap_or("").to_string(),
+        managed: s["managed"].as_bool().unwrap_or(false),
+        available: s["available"].as_bool().unwrap_or(false),
+        fingerprint: s["fingerprint"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+
+/// 执行 command-manager 的 install / remove。
+///
+/// 与 inspect 共用同一套启动参数（node + DSH_MANAGED_ROOT），
+/// 但这两个操作会**修改用户的 PATH**，所以调用前必须已经过二级确认。
+pub fn run_manager_op(op: &str) -> Result<String, String> {
+    use std::process::Command;
+
+    if op != "install" && op != "remove" {
+        return Err(format!("不支持的操作：{}", op));
+    }
+
+    let root = project_root();
+    let vendor = root.join("src/shell/vendor");
+    let entry = vendor.join("command-manager.js");
+    if !entry.exists() {
+        return Err(format!("找不到脚本：{}", entry.display()));
+    }
+
+    let mut cmd = Command::new("node");
+    cmd.arg(&entry).arg(op);
+    cmd.env("DSH_MANAGED_ROOT", &vendor);
+    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let out = cmd.output().map_err(|e| crate::node_check::node_error_hint(&e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    let line = stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with('{'))
+        .ok_or_else(|| {
+            format!(
+                "脚本没有返回 JSON。\n退出码：{:?}\nstderr：\n{}",
+                out.status.code(),
+                stderr.chars().take(800).collect::<String>()
+            )
+        })?;
+
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("JSON 解析失败：{}", e))?;
+
+    if v["ok"].as_bool() != Some(true) {
+        return Err(format!(
+            "{}：{}",
+            v["code"].as_str().unwrap_or("EIO"),
+            v["message"].as_str().unwrap_or("（无详细信息）")
+        ));
+    }
+
+    // 成功后回读一次状态，把最终结果说清楚
+    let s = &v["state"];
+    let managed = s["managed"].as_bool().unwrap_or(false);
+    let available = s["available"].as_bool().unwrap_or(false);
+    let active = s["activeCommand"].as_str().unwrap_or("");
+    Ok(format!(
+        "状态：{} / {}\n当前 dsh 指向：{}",
+        if managed { "已登记" } else { "未登记" },
+        if available { "可用" } else { "不可用" },
+        if active.is_empty() { "（无）" } else { active }
+    ))
+}
+
+
+/// 【A13】运行 tools/clean-runtime.js，返回 (项数, 可读报告)。
+/// apply=false 只干跑列清单；apply=true 真删。
+/// 逻辑全在脚本里（白名单 > 规则 + 只删明确匹配的四类），壳只负责调用与呈现。
+pub fn run_clean_runtime(apply: bool) -> Result<(usize, String), String> {
+    use std::process::Command;
+
+    let root = project_root();
+    let entry = root.join("tools/clean-runtime.js");
+    if !entry.exists() {
+        return Err(format!("找不到脚本：{}", entry.display()));
+    }
+
+    let mut cmd = Command::new("node");
+    cmd.arg(&entry).arg("--json");
+    if apply {
+        cmd.arg("--apply");
+    }
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let out = cmd.output().map_err(|e| crate::node_check::node_error_hint(&e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    let line = stdout.lines().find(|l| l.trim_start().starts_with('{')).ok_or_else(|| {
+        format!(
+            "脚本没有返回 JSON。\n退出码：{:?}\nstderr：\n{}",
+            out.status.code(),
+            stderr.chars().take(500).collect::<String>()
+        )
+    })?;
+
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("JSON 解析失败：{}", e))?;
+    if v["ok"].as_bool() != Some(true) {
+        return Err(v["error"].as_str().unwrap_or("未知错误").to_string());
+    }
+
+    let count = v["count"].as_u64().unwrap_or(0) as usize;
+    let deleted = v["deleted"].as_u64().unwrap_or(0) as usize;
+    let failed = v["failed"].as_u64().unwrap_or(0);
+    let bytes = v["bytes"].as_u64().unwrap_or(0) as f64;
+    let human = if bytes < 1024.0 {
+        format!("{} B", bytes)
+    } else if bytes < 1048576.0 {
+        format!("{:.1} KB", bytes / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes / 1048576.0)
+    };
+
+    // 按类别分组呈现（清单可能几十条，平铺看不清）
+    let mut report = String::new();
+    if let Some(items) = v["items"].as_array() {
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for it in items {
+            let label = it["label"].as_str().unwrap_or("其他").to_string();
+            let name = it["name"].as_str().unwrap_or("?").to_string();
+            let age = it["ageDays"].as_u64().unwrap_or(0);
+            let row = format!("{}d  {}", age, name);
+            match groups.iter_mut().find(|(l, _)| *l == label) {
+                Some((_, list)) => list.push(row),
+                None => groups.push((label, vec![row])),
+            }
+        }
+        for (label, names) in groups {
+            report.push_str(&format!("[{}] {} 项\n", label, names.len()));
+            for n in names {
+                report.push_str(&format!("    {}\n", n));
+            }
+        }
+    }
+
+    let head = if apply {
+        format!("已清理 {} 项 / {}（失败 {}）\n\n", deleted, human, failed)
+    } else {
+        format!("待清理 {} 项 / {}\n\n", count, human)
+    };
+    Ok((if apply { deleted } else { count }, format!("{}{}", head, report)))
+}
+
+/// 【A13-C】壳启动时静默清理一次 runtime/ 过期垃圾。
+/// 规则全在 tools/clean-runtime.js（白名单 > 规则）。
+/// 失败只留痕、绝不影响启动——清理是附赠，不是启动前置条件。
+pub fn auto_clean_once() {
+    match run_clean_runtime(true) {
+        Ok((0, _)) => log_line("[clean-runtime] 启动清理：无过期文件"),
+        Ok((n, report)) => {
+            log_line(&format!("[clean-runtime] 启动清理：已删 {} 项\n{}", n, report))
+        }
+        Err(e) => log_line(&format!("[clean-runtime] 启动清理跳过（不影响运行）：{}", e)),
+    }
+}
+
+/// 【A12】调用 tools/prune-empty-sessions.js。
+/// dry=true 只干跑列清单；dry=false 时 ids 必须非空（壳在用户确认后传入）。
+/// 逻辑全在脚本里（双判据 + 五条安全约束），壳只负责调用与呈现。
+pub fn run_prune_sessions(dry: bool, ids: &[String]) -> Result<serde_json::Value, String> {
+    use std::process::Command;
+
+    let entry = project_root().join("tools/prune-empty-sessions.js");
+    if !entry.exists() {
+        return Err(format!("找不到脚本：{}", entry.display()));
+    }
+
+    let mut cmd = Command::new("node");
+    cmd.arg(&entry);
+    if !dry {
+        cmd.arg("--apply").arg("--ids").arg(ids.join(","));
+    }
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let out = cmd.output().map_err(|e| crate::node_check::node_error_hint(&e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    let line = stdout.lines().find(|l| l.trim_start().starts_with('{')).ok_or_else(|| {
+        format!(
+            "脚本没有返回 JSON。\n退出码：{:?}\nstderr：\n{}",
+            out.status.code(),
+            stderr.chars().take(500).collect::<String>()
+        )
+    })?;
+
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("JSON 解析失败：{}", e))?;
+    if v["ok"].as_bool() != Some(true) {
+        return Err(v["error"].as_str().unwrap_or("未知错误").to_string());
+    }
+    Ok(v)
+}
+

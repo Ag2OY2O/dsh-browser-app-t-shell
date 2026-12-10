@@ -55,14 +55,14 @@ pub fn run() -> i32 {
 
     // 2) 检查 Node 版本（内核装好后才有 engines 可读）
     //    【不缓存】每次安装都重新检测：用户可能刚卸载/刚升级/换了机器。
-    match crate::debugger::node_status_for_kernel() {
-        crate::debugger::NodeStatus::Ok => log("Node 版本检查通过"),
+    match crate::node_check::node_status_for_kernel() {
+        crate::node_check::NodeStatus::Ok => log("Node 版本检查通过"),
         status => {
             let detail = match &status {
-                crate::debugger::NodeStatus::Missing => {
+                crate::node_check::NodeStatus::Missing => {
                     "系统里没有找到 Node.js。".to_string()
                 }
-                crate::debugger::NodeStatus::TooOld { have, need } => {
+                crate::node_check::NodeStatus::TooOld { have, need } => {
                     format!("当前 Node 是 v{}.x，内核要求 v{}.x 或更高。", have, need)
                 }
                 _ => String::new(),
@@ -103,8 +103,8 @@ pub fn run() -> i32 {
                 }
             }
             // 装完再检一次，确认真的可用（不信任安装器的返回值）
-            match crate::debugger::node_status_for_kernel() {
-                crate::debugger::NodeStatus::Ok => log("复检通过：Node 可用"),
+            match crate::node_check::node_status_for_kernel() {
+                crate::node_check::NodeStatus::Ok => log("复检通过：Node 可用"),
                 _ => {
                     crate::aumid::message_box_timeout(
                         "Node 装好了但检测不到",
@@ -172,7 +172,7 @@ fn find_installed_kernel(kernels_root: &std::path::Path) -> Option<PathBuf> {
 /// 为什么选 LTS：内核要的是「够新的 Node」，官方 LTS 最稳。
 /// 若 LTS 低于要求（极罕见），退回用满足要求的最新版。
 fn install_node_for_kernel() -> Result<String, String> {
-    let need = crate::debugger::required_node_major().ok_or("读不到内核要求的 Node 版本")?;
+    let need = crate::node_check::required_node_major().ok_or("读不到内核要求的 Node 版本")?;
 
     // 1) 拉官方发布索引，挑版本
     let ps_index = format!(
