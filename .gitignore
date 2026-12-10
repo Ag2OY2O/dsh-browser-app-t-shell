@@ -32,6 +32,7 @@ vendor/
 docs/
 *.md
 !README.md
+!CHANGELOG.md
 
 # ===== 本地启动脚本（开发用，文件名含非 ASCII）=====
 启动壳.bat
