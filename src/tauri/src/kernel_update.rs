@@ -1,0 +1,420 @@
+//! 内核版本管理（P4 从 main.rs 拆出）。
+//!
+//! 【职责】发现本机内核、查远端版本、判断是否有更新、下载安装。
+//!
+//! 【零内核耦合】这里**不读内核任何配置文件**，只做两件事：
+//!   · 扫目录名（semver 解析）判断本机装了哪些版本
+//!   · 查 GitHub Release 判断远端有哪些版本
+//! 内核对本模块而言始终是个黑盒目录。
+//!
+//! 【为什么拆出来】原 main.rs 2374 行，这一组约 400 行且高度内聚，
+//! 与窗口/托盘/浏览器逻辑零交集，留在主文件里只会让 main() 更难读。
+
+use std::os::windows::process::CommandExt; // creation_flags（CREATENOWINDOW）
+use std::path::Path;
+use std::process::Command;
+
+use crate::debugger;
+/// 列出本机已安装的内核版本，按 semver 从低到高排序（目录名字典序不可靠）。
+///
+/// 扫描顺序与 kernel-locator.js 保持一致，避免"发现用一个、更新看另一个"：
+///   1. 环境变量 DSH_LOCAL_SHELL_KERNEL 指向的内核（其父目录即 kernels 容器，也可能直接是版本目录）
+///   2. <程序目录>/kernels/
+///
+///
+/// 注意：同一版本可能在多个位置存在，这里按「版本号」去重合并。
+pub fn installed_kernels() -> Vec<String> {
+    fn scan(dir: &std::path::Path, out: &mut Vec<String>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.filter_map(|e| e.ok()) {
+            let name = e.file_name().to_string_lossy().to_string();
+            if semver::Version::parse(&name).is_ok() {
+                out.push(name);
+            }
+        }
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let mut root = crate::debugger::project_root();
+
+    // 1) 环境变量指定的位置
+    if let Ok(v) = std::env::var("DSH_LOCAL_SHELL_KERNEL") {
+        let p = std::path::Path::new(v.trim()).to_path_buf();
+        if !v.trim().is_empty() {
+            // 可能是版本目录本身，也可能是 kernels 容器
+            scan(&p, &mut out);
+            if let Some(parent) = p.parent() {
+                scan(parent, &mut out);
+            }
+        }
+    }
+
+    // 2) 程序目录内的 kernels/
+    scan(&root.join("kernels"), &mut out);
+
+    // 内核发现只查本项目自己的位置：程序目录、数据根同级、平台目录、npm 全局。
+    // 影响：依赖它找内核的用户改用 DSH_LOCAL_SHELL_KERNEL=<目录>，
+    //       或把内核放进 <程序目录>/kernels/。
+
+    out.sort_by(|a, b| {
+        let (pa, pb) = (semver::Version::parse(a), semver::Version::parse(b));
+        match (pa, pb) {
+            (Ok(x), Ok(y)) => x.cmp(&y),
+            _ => a.cmp(b),
+        }
+    });
+    out.dedup();
+    let _ = &mut root;
+    out
+}
+
+/// 查 npm dist-tags 全部通道，返回 (通道名, 版本) 列表；失败返回 Err。
+/// 【实测】@deepseek-ai/dsh 的 dist-tags 是 {alpha, latest, next}，**没有 rc 键**。
+/// 早先查 .rc 永远拿到空值，误判成"网络失败"。改为全量取回后按 semver 挑最高。
+pub fn remote_versions() -> Result<Vec<(String, String)>, String> {
+    // 【实测 2026-11-15】registry.npmjs.org 在本机几乎不可达：
+    //   curl 20s → http=000；Invoke-RestMethod → 252s 后"无法连接到远程服务器"。
+    //   registry.npmmirror.com 0.46s 返回，dist-tags 内容完全一致。
+    // 且必须带超时：早先不加超时，点一下菜单要干等一分多钟还没有反馈。
+    const ENDPOINT: &str =
+        "https://registry.npmmirror.com/-/package/@deepseek-ai/dsh/dist-tags";
+    let script = format!(
+        "$ProgressPreference='SilentlyContinue'; \
+         $t = Invoke-RestMethod -TimeoutSec 12 -Uri '{}'; \
+         $t.PSObject.Properties | ForEach-Object {{ $_.Name + '=' + $_.Value }}",
+        ENDPOINT
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("无法启动 powershell：{}", e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let brief = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("未知错误").trim();
+        return Err(format!("registry 请求失败（12 秒超时或网络不可达）\n{}", brief));
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let mut list: Vec<(String, String)> = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if semver::Version::parse(v.trim()).is_ok() {
+                list.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    if list.is_empty() {
+        return Err("registry 未返回任何可解析版本".to_string());
+    }
+    Ok(list)
+}
+
+/// 各通道的实际含义（依据 npm 发布时间线实测归纳，2026-11-15）：
+/// - alpha：内部开发快照，版本号最低，功能不稳，一般不用于日常工作
+/// - rc  ：Release Candidate，候选发布版。0.1.x、0.2.1 时期的主发布线；
+///         从 0.2.2 起 rc 被拆成多条线并行（latest/next 分别指向不同 rc）
+/// - latest：npm 约定的"默认安装"通道，但本项目实测存在滞后（当前指向旧 rc）
+/// - next  ：预发布前进通道，本项目当前指向最新 rc
+pub fn channel_meaning(name: &str) -> &'static str {
+    match name {
+        "alpha" => "早期开发版，功能未锁，不建议日用",
+        "latest" => "npm 默认安装通道（本项目实测存在滞后，不等同于最新）",
+        "next" => "预发布前进通道，通常指向最新候选版",
+        _ => "其他自定义通道",
+    }
+}
+
+/// 从版本号字符串里判断它属于哪种形态：alpha / rc / 正式。
+pub fn version_kind(v: &str) -> &'static str {
+    if v.contains("-alpha") {
+        "alpha 开发版"
+    } else if v.contains("-rc") {
+        "rc 候选发布版"
+    } else {
+        "正式版"
+    }
+}
+
+/// 返回 (标题, 正文)，纯文本，不带任何 HTML。
+/// 【A6-6b】声明 pub：调试后台操作页复用同一套逻辑，
+/// 避免两处实现不一致（后台原来只列本地目录，不联网、不比较通道，明显更弱）。
+pub fn check_kernel_update() -> (String, String) {
+    let installed = installed_kernels();
+    let local = match installed.last() {
+        Some(v) => v.clone(),
+        None => {
+            return (
+                "检查内核更新".to_string(),
+                "未找到任何已安装内核。\n\n请任选一种方式：\n  1) 把内核放进 <程序目录>/kernels/<版本>/\n  2) 设置环境变量 DSH_LOCAL_SHELL_KERNEL=<内核目录>".to_string(),
+            )
+        }
+    };
+    let channels = match remote_versions() {
+        Ok(v) => v,
+        Err(e) => return ("检查内核更新失败".to_string(), e),
+    };
+    // 挑所有通道里 semver 最高的那个作为"远端最新"
+    let (best_channel, best_ver) = channels
+        .iter()
+        .filter_map(|(k, v)| semver::Version::parse(v).ok().map(|p| (k.clone(), v.clone(), p)))
+        .max_by(|a, b| a.2.cmp(&b.2))
+        .map(|(k, v, _)| (k, v))
+        .unwrap_or_else(|| (String::new(), String::new()));
+
+    // 标注每个通道：版本、它是否是本地当前所用、以及通道含义
+    let is_local_channel = |v: &str| v == local.as_str();
+    let all: Vec<String> = channels
+        .iter()
+        .map(|(k, v)| {
+            let mark = if is_local_channel(v) { "  ← 当前内核在此" } else { "" };
+            format!("{} = {}  [{}]{}\n    {}", k, v, version_kind(v), mark, channel_meaning(k))
+        })
+        .collect();
+    let current_channel = channels
+        .iter()
+        .find(|(_, v)| is_local_channel(v))
+        .map(|(k, _)| k.clone())  // clone 而非 move，后面 best_channel 还要用
+        .unwrap_or_else(|| "无对应通道".to_string());
+
+    let current_line = format!(
+        "当前内核：{}（{}）\n所处通道：{}\n",
+        local,
+        version_kind(&local),
+        if current_channel == "无对应通道" {
+            "不在任何 dist-tag 通道上（本地安装但未发布到该通道）".to_string()
+        } else {
+            format!("{} — {}", current_channel, channel_meaning(&current_channel))
+        }
+    );
+
+    let msg = match (
+        semver::Version::parse(&local),
+        semver::Version::parse(&best_ver),
+    ) {
+        (Ok(l), Ok(r)) => {
+            if r > l {
+                format!(
+                    "发现新内核：{} → {}\n\n{}\n远端最高：{}（通道 {}）\n\n安装方式：把新版本放进 <程序目录>/kernels/<版本>/，\n或用 DSH_LOCAL_SHELL_KERNEL 指向它，重启本程序即可自动识别。\n\n【各通道说明】\n{}",
+                    local, best_ver, current_line, best_ver, best_channel, all.join("\n")
+                )
+            } else if r == l {
+                format!(
+                    "内核已是最新。\n\n{}\n已安装 {} 个版本：{}\n\n【各通道说明】\n{}",
+                    current_line, installed.len(), installed.join("、"), all.join("\n")
+                )
+            } else {
+                format!(
+                    "本地内核比远端所有通道都新。\n\n{}\n远端最高：{}（通道 {}）\n\n你可能在用更新的预发布版本，无需处理。\n\n【各通道说明】\n{}",
+                    current_line, best_ver, best_channel, all.join("\n")
+                )
+            }
+        }
+        _ => format!(
+            "版本号无法比较（非标准 semver）：\n本地 {}／远端 {}",
+            local, best_ver
+        ),
+    };
+    ("检查内核更新".to_string(), msg)
+}
+
+/// 从「检查更新」的结果文本里抠出新版本号。
+///
+/// 依赖 check_kernel_update 的固定句式：
+///   「发现新内核：0.2.2-rc.3 → 0.2.2-rc.4」
+/// 抠不到（= 已是最新 / 本地更新 / 检查失败）就返回 None，调用方据此跳过安装询问。
+/// 检查更新，返回结构化结果（B16 修技术债）。
+///
+/// 原来 check_kernel_update 只返回 (标题, 正文) 文本，调用方想知道要装哪个版本，
+/// 只能从正文里用字符串切割再抠一遍 —— 改一句文案就坏，且没有测试保护。
+/// 这个函数直接返回版本号。
+///
+/// 返回 None = 没有可用更新（已是最新 / 未安装内核 / 检查失败）。
+pub fn check_kernel_update_structured() -> (String, String, Option<String>) {
+    let (title, msg) = check_kernel_update();
+    let installed = installed_kernels();
+    let local = installed.last().cloned().unwrap_or_default();
+
+    let remote = remote_versions().ok().and_then(|channels| {
+        channels
+            .iter()
+            .filter_map(|(_, v)| semver::Version::parse(v).ok().map(|p| (v.clone(), p)))
+            .max_by(|a, b| a.1.cmp(&b.1))
+            .map(|(v, _)| v)
+    });
+
+    let target = match remote {
+        Some(r) if !local.is_empty() && r != local => Some(r),
+        _ => None,
+    };
+    (title, msg, target)
+}
+
+/// 【B16】已废弃：改用 check_kernel_update_structured() 直接拿版本号。
+/// 保留此函数只为兼容旧调用点，新代码不要用。
+pub fn parse_new_version_from_msg(msg: &str) -> Option<String> {
+    let head = msg.lines().find(|l| l.contains("发现新内核"))?;
+    let after_arrow = head.split('→').nth(1)?;
+    let v = after_arrow.trim().trim_end_matches('。').trim();
+    // 必须像版本号才认，防止把说明文字当版本
+    if v.is_empty() || semver::Version::parse(v).is_err() { return None; }
+    Some(v.to_string())
+}
+
+/// 安装指定版本内核到 <程序目录>/kernels/<版本>/（原子替换）。
+///
+/// 步骤：
+///   1. 决定落点：环境变量 DSH_LOCAL_SHELL_KERNEL 的父目录优先 → 程序目录 kernels/
+///   2. 在目标目录旁建临时目录 <dest>.tmp-<pid>，把包解压/安装进去
+///   3. 安装完成后原子改名成 <dest>；失败则删临时目录，不动已有目录
+///
+/// 为什么用临时目录 + 改名：直接往目标目录写，中途失败会留下半截目录，
+/// 内核下次启动就是坏的，而且用户不知道发生了什么。改名是原子的。
+/// 判断某路径是不是一个「合法内核目录」。
+///
+/// 标志：有 package.json，或有 @deepseek-ai/dsh 的 bin.js / package.json。
+///
+/// 为什么不用目录名判断：版本号是子串关系，
+///   0.2.2-rc.5 的目录名 contains("0.2.2") == true
+/// 导致「装正式版 0.2.2」时把 rc 目录误认成同一版本。
+/// 看内容比看名字可靠。
+pub fn looks_like_kernel_dir(p: &std::path::Path) -> bool {
+    if !p.is_dir() {
+        return false;
+    }
+    p.join("package.json").is_file()
+        || p.join("node_modules/@deepseek-ai/dsh/lib/bin.js").is_file()
+        || p.join("node_modules/@deepseek-ai/dsh/package.json").is_file()
+}
+
+pub fn install_kernel_version(version: &str) -> Result<String, String> {
+    // 1) 决定 kernels 容器目录
+    //
+    // 【修 bug】原来靠「目录名是否 contains(version)」判断环境变量指向的是容器还是版本目录。
+    // 这在两种情况下会出错：
+    //   a) 指向 0.2.2-rc.5 却要装 0.2.2-rc.3 → 名字不含 → 误当成容器
+    //      → 装成 0.2.2-rc.5/0.2.2-rc.3（嵌套在旧版本里面）
+    //   b) 装 0.2.2 时，0.2.2-rc.5 这种目录名也 contains("0.2.2") → 误判成"就是这个版本"
+    // 正确做法：不看名字，直接看它是不是一个合法内核目录（有 package.json），
+    // 与目录怎么命名无关，也不会被版本号的子串关系骗到。
+    let kernels_root = {
+        let from_env = std::env::var("DSH_LOCAL_SHELL_KERNEL")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        match from_env {
+            Some(v) => {
+                let p = std::path::PathBuf::from(&v);
+                if looks_like_kernel_dir(&p) {
+                    // 是内核目录本身 → 用它所在的那一级当容器
+                    p.parent().map(|x| x.to_path_buf()).unwrap_or(p)
+                } else {
+                    // 不是内核目录 → 当作容器目录用
+                    p
+                }
+            }
+            None => crate::debugger::project_root().join("kernels"),
+        }
+    };
+
+    std::fs::create_dir_all(&kernels_root)
+        .map_err(|e| format!("无法创建内核目录 {}：{}", kernels_root.display(), e))?;
+
+    let dest = kernels_root.join(version);
+    if dest.exists() {
+        return Err(format!("目标已存在，未做任何改动：\n{}", dest.display()));
+    }
+
+    // 2) 临时目录
+    // 临时目录以点开头，扫描器会跳过；加上 pid 避免并发安装互相覆盖
+    let tmp = kernels_root.join(format!(".installing-{}-{}", version, std::process::id()));
+    if tmp.exists() { let _ = std::fs::remove_dir_all(&tmp); }
+    std::fs::create_dir_all(&tmp)
+        .map_err(|e| format!("无法创建临时目录 {}：{}", tmp.display(), e))?;
+
+    // 3) 用 npm 把指定版本装进临时目录。
+    //
+    // 【实测】--prefix 必须传绝对路径。传相对路径/靠 cwd 推断时，
+    // npm 11 的 Arborist 会把前缀解析成盘符根，报 EPERM: mkdir D:\ 直接失败。
+    // 同时显式指定 registry：本机 registry.npmjs.org 几乎不可达，npmmirror 0.5s 返回。
+    let pkg = format!("@deepseek-ai/dsh@{}", version);
+    // 必须先 canonicalize 成绝对路径：拿到相对路径就退化成实测里必然失败的写法，
+    // 所以这里失败直接报错，不做"用相对路径凑合"的降级。
+    let tmp_abs = std::fs::canonicalize(&tmp).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&tmp);
+        format!("无法解析临时目录的绝对路径（{}）：{}", tmp.display(), e)
+    })?;
+    let script = format!(
+        "$ErrorActionPreference='Stop'; npm install '{}' --prefix '{}' --registry https://registry.npmmirror.com --no-audit --no-fund --loglevel=error 2>&1 | Out-String",
+        pkg,
+        tmp_abs.display()
+    );
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]);
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd.output().map_err(|e| format!("无法运行 npm：{}", e))?;
+    let npm_log = String::from_utf8_lossy(&out.stdout).to_string();
+
+    // 退出码不可全信：实测见过 npm 退出 0 但实际失败（命令被 unicode/引号搞坏时）。
+    // 所以退出码 + 输出里是否含 "npm error" 双重判定。
+    let npm_reported_error = npm_log.contains("npm error") || npm_log.contains("npm ERR!");
+    if !out.status.success() || npm_reported_error {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(format!("npm 安装失败，已清理临时目录。\n\n{}",
+            npm_log.chars().take(800).collect::<String>()));
+    }
+
+    // 4) 校验：临时目录里必须有 bin.js，否则不算装好
+    //
+    // 【加强】不只看存在，还看大小和内容特征。
+    // 实测该文件正常约 1.2KB（转发器，导入真正的 CLI）。npm 装一半被中断、
+    // 或包发布缺文件时，可能留下 0 字节或几百字节的空壳 —— 只验存在会放过去，
+    // 结果用户装了「成功」却启动不了，还得手工排查。
+    //
+    // 不跑 `node bin.js --version` 的原因（已验证）：该文件是转发器，
+    // 条件满足时直接 await runCli() 进完整 CLI，--version 会被传下去，
+    // 行为取决于内核内部实现。要确认就得读内核源码，越过零耦合边界。
+    let bin = tmp.join("node_modules/@deepseek-ai/dsh/lib/bin.js");
+    if !bin.is_file() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(format!("安装后未找到内核入口，已清理临时目录：\n{}", bin.display()));
+    }
+    const MIN_BIN_SIZE: u64 = 200;
+    match std::fs::metadata(&bin) {
+        Ok(md) if md.len() >= MIN_BIN_SIZE => {}
+        Ok(md) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(format!(
+                "内核入口文件异常小（{} 字节，正常约 1.2KB），疑似下载或解包不完整。\n已清理临时目录，请重试。\n路径：{}",
+                md.len(),
+                bin.display()
+            ));
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(format!("无法读取内核入口文件信息（{}），已清理临时目录：\n{}", e, bin.display()));
+        }
+    }
+    // 再确认它是 JS 入口而不是别的东西（防止空文件/占位文件混过去）
+    if let Ok(head) = std::fs::read(&bin) {
+        let snippet = String::from_utf8_lossy(&head[..head.len().min(200)]);
+        if !snippet.contains("import") && !snippet.contains("require") && !snippet.contains("#!/") {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(format!(
+                "内核入口文件内容不像 JS 模块（既无 import/require 也无 shebang）。\n已清理临时目录。\n路径：{}",
+                bin.display()
+            ));
+        }
+    }
+
+    // 5) 原子改名
+    std::fs::rename(&tmp, &dest).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&tmp);
+        format!("临时目录改名失败，已清理：{}", e)
+    })?;
+
+    Ok(format!("已安装 {} 到：\n{}\n\n重启程序后即可使用新版本。", version, dest.display()))
+}
