@@ -1111,9 +1111,9 @@ fn confirm_if_unfinished(action_desc: &str) -> bool {
     //   Some(0)  → 确实没任务，放行
     //   Some(n)  → 有 n 个任务，弹确认
     //   None     → **查不到**，保守拦一下并说明原因（宁多问一次，不误杀任务）
-    let counted = shell_state_paths()
-        .ok()
-        .and_then(|(_, home)| count_unfinished_turns(&home));
+    // 【审核修复】原来这里把表达式内联了一遍，与 count_unfinished_turns_for_update
+    // 完全重复。「未完成任务」的判定口径必须全项目一致，重复实现迟早分叉。
+    let counted = count_unfinished_turns_for_update();
 
     match counted {
         Some(0) => true,

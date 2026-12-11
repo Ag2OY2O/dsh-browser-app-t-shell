@@ -62,7 +62,6 @@ pub fn installed_kernels() -> Vec<String> {
         }
     });
     out.dedup();
-    let _ = &mut root;
     out
 }
 
@@ -401,8 +400,16 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
         }
     }
     // 再确认它是 JS 入口而不是别的东西（防止空文件/占位文件混过去）
-    if let Ok(head) = std::fs::read(&bin) {
-        let snippet = String::from_utf8_lossy(&head[..head.len().min(200)]);
+    // 【审核修复】原实现 std::fs::read(&bin) 把整个文件读进内存，却只用前 200 字节。
+    // 当前 bin.js 只有 1.2KB 看不出问题，但这是内核发布方控制的文件，
+    // 将来若变大（或误装成别的东西），整读既浪费又可能吃内存。
+    // 改成只取头部 200 字节。
+    if let Ok(head) = std::fs::File::open(&bin).and_then(|f| {
+        use std::io::Read;
+        let mut buf = Vec::with_capacity(200);
+        (&f).take(200).read_to_end(&mut buf).map(|_| buf)
+    }) {
+        let snippet = String::from_utf8_lossy(&head);
         if !snippet.contains("import") && !snippet.contains("require") && !snippet.contains("#!/") {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(format!(

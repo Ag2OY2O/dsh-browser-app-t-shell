@@ -53,20 +53,39 @@ pub fn check_node_version_for_kernel() -> Result<(), String> {
     let cur = String::from_utf8_lossy(&out.stdout).trim().trim_start_matches('v').to_string();
 
     // 粗粒度比对：只比主版本（engines 形如 ">=24.9.0"，范围式声明不适合精确 semver）
-    let need_major: Option<u64> = req
-        .split(|c: char| !c.is_ascii_digit()).find(|s| !s.is_empty())
-        .and_then(|s| s.parse().ok());
+    //
+    // 【审核修复】原实现取「第一个数字段」。遇到多范围声明会选错：
+    //   "16 || 18" -> 取到 16，于是 Node 18 的用户被误报「版本过低」。
+    // 多范围时改取各分支里的**最小**主版本：满足任一分支即合格，
+    // 取最小才不会把合格的用户拦在门外。
+    let need_major: Option<u64> = if req.contains("||") {
+        req.split("||")
+            .filter_map(|branch| {
+                branch
+                    .split(|c: char| !c.is_ascii_digit())
+                    .find(|s| !s.is_empty())
+                    .and_then(|s| s.parse::<u64>().ok())
+            })
+            .min()
+    } else {
+        req.split(|c: char| !c.is_ascii_digit())
+            .find(|s| !s.is_empty())
+            .and_then(|s| s.parse().ok())
+    };
     let cur_major: Option<u64> = cur.split('.').next().and_then(|s| s.parse().ok());
 
     if let (Some(need), Some(have)) = (need_major, cur_major) {
         if have < need {
             return Err(format!(
-                "当前内核要求 Node {}，但系统里是 v{}。\n\n\
-                 解决办法（任选）：\n\
-                 1) 重新运行安装程序 —— 首次运行引导会询问并帮你安装对应版本\n\
-                 2) 手动升级：https://nodejs.org/ （装 LTS 或更高）\n\
-                 3) 若装多版本：确认 PATH 指向的是新版 node\n\n\
-                 升级后重启本程序。",
+                // 【审核修复】原来用续行符把源码缩进带进了文案，弹窗里会出现别扭缩进。
+                concat!(
+                    "当前内核要求 Node {}，但系统里是 v{}。\n\n",
+                    "解决办法（任选）：\n",
+                    "1) 重新运行安装程序 —— 首次运行引导会询问并帮你安装对应版本\n",
+                    "2) 手动升级：https://nodejs.org/ （装 LTS 或更高）\n",
+                    "3) 若装多版本：确认 PATH 指向的是新版 node\n\n",
+                    "升级后重启本程序。"
+                ),
                 req, cur
             ));
         }

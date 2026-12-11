@@ -7,6 +7,10 @@ on:
     branches: [master, main]
   workflow_dispatch:
 
+# 【审核修复】最小权限：本工作流只读仓库，不给 GITHUB_TOKEN 写权限
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -71,7 +75,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # 【审核修复】与 shell-unit 统一为 24：脚本与测试要跑在同一版本上，
+          # 否则可能出现「测试在 24 通过、实际运行在 20 失败」这类版本差异问题。
+          node-version: '24'
       - name: Syntax check
         shell: bash
         run: |
@@ -86,6 +92,8 @@ jobs:
   shell-unit:
     name: shell (unit tests)
     runs-on: windows-latest
+    # 【审核修复】加超时：测试卡住时不要无限占用 runner
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
