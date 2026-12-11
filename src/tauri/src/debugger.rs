@@ -2152,7 +2152,9 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 mk_act_btn("清理空壳会话", IDC_ACT_PRUNE, 254, 184, 220);
                 mk_act_btn("立即体检", IDC_ACT_HEALTH, 486, 184, 180);
                 mk_act_btn("关闭调试后台", IDC_ACT_CLOSE_SELF, 22, 226, 220);
-    mk_act_btn("检查程序更新", IDC_ACT_SELF_UPDATE, 22, 176, 180);
+                // 【审核修复】原来写 y=176，与第 3 行（184..216）重叠；
+                // relayout 只在 WM_SIZE 时跑，初始位置就是用户看到的样子。改到第 5 行 y=268。
+                mk_act_btn("检查程序更新", IDC_ACT_SELF_UPDATE, 22, 268, 220);
 
                 // 操作结果显示区（可滚动，因为 sidecar 输出可能很长）
                 let act_out = CreateWindowExW(

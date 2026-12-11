@@ -12,7 +12,6 @@
 //! 【安全边界】清理操作一律先 dry-run 列出清单，
 //! 锁文件 / 日志 / 壳状态按白名单永不删（见 run_clean_runtime 内的白名单）。
 
-use std::process::Command;
 
 use crate::debugger::{log_line, project_root};
 // ============ 【A6-8】管理 dsh 命令 ============

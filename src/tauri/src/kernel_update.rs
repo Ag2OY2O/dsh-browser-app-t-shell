@@ -11,10 +11,8 @@
 //! 与窗口/托盘/浏览器逻辑零交集，留在主文件里只会让 main() 更难读。
 
 use std::os::windows::process::CommandExt; // creation_flags（CREATENOWINDOW）
-use std::path::Path;
 use std::process::Command;
 
-use crate::debugger;
 /// 列出本机已安装的内核版本，按 semver 从低到高排序（目录名字典序不可靠）。
 ///
 /// 扫描顺序与 kernel-locator.js 保持一致，避免"发现用一个、更新看另一个"：

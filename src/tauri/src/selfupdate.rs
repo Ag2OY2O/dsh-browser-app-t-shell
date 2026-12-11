@@ -70,22 +70,16 @@ fn today() -> String {
     }
 }
 
-/// 今天是否已被「不再提醒」。
+/// 今天是否已被标记为「不再提醒」。
+///
+/// 【说明】程序**不会**自动写这个标记（没有对应 UI：系统 MessageBox 不支持复选框，
+/// 自绘一个只为这个开关不划算）。保留读取逻辑是为了给用户一个手动逃生口：
+/// 在 runtime/selfupdate-skip.txt 里写上今天的日期（YYYY-MM-DD），当天就不再自动检查。
+/// 手动点托盘/后台的「检查程序更新」不受影响，仍然会查。
 fn skipped_today() -> bool {
     let Ok(text) = std::fs::read_to_string(skip_marker_path()) else { return false };
     let t = text.trim();
     !t.is_empty() && t == today()
-}
-
-/// 记下「今天别再提醒」。写失败不阻断更新，只记日志。
-fn mark_skip_today() {
-    let p = skip_marker_path();
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(&p, today()) {
-        crate::debugger::log_line(&format!("[selfupdate] 写跳过标记失败：{}", e));
-    }
 }
 
 /// 查 GitHub Release 的最新 tag（形如 v0.2.0）。失败返回 Err 说明原因。
@@ -176,7 +170,7 @@ fn launch_updater_and_exit() {
 /// auto 为 false 表示用户主动点按钮：无论如何都要给他反馈，也不能被「不再提醒」挡住。
 pub fn check_and_prompt(auto: bool) {
     if auto && skipped_today() {
-        crate::debugger::log_line("[selfupdate] 今日已选择不再提醒，跳过自动检查");
+        crate::debugger::log_line("[selfupdate] runtime/selfupdate-skip.txt 标记了今天，跳过自动检查");
         return;
     }
 
@@ -288,9 +282,4 @@ pub fn check_and_prompt(auto: bool) {
     }
 
     launch_updater_and_exit();
-}
-
-/// 记住「今天不再提醒」——供弹窗里那个复选框调用。
-pub fn remember_skip_today() {
-    mark_skip_today();
 }

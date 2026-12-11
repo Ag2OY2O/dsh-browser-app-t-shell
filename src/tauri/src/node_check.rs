@@ -9,8 +9,6 @@
 //! 【零内核耦合】只读内核 package.json 的 `engines.node` 字段（这是内核自己公开的声明），
 //! 不读任何其他内核配置。
 
-use std::path::PathBuf;
-use std::process::Command;
 
 use crate::debugger::{log_line, project_root};
 /// 【B02】把 node 调用失败统一转成"用户能照着做"的提示。
@@ -102,10 +100,40 @@ pub fn refresh_path_from_registry() {
     cmd.creation_flags(0x0800_0000);
     if let Ok(out) = cmd.output() {
         if out.status.success() {
-            let joined = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !joined.is_empty() {
+            let from_registry = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !from_registry.is_empty() {
+                // 【审核修复 2026-12-11】原来是把 PATH **整体替换**成注册表值，有两个问题：
+                //   1. 丢掉进程内已有的 PATH 条目（父进程/安装器注入的目录会失效）
+                //   2. $m 或 $u 为空时，"$m;$u" 会产生开头/中间的空项，
+                //      Windows 上空项意味着「当前工作目录」——等于把 cwd 塞进了 PATH，有注入风险
+                // 现在改为：过滤空项后再与现有 PATH 合并（注册表值在前，保证新装的 Node 优先）。
+                let registry_dirs: Vec<&str> = from_registry
+                    .split(';')
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let existing = std::env::var("PATH").unwrap_or_default();
+                let existing_dirs: Vec<&str> = existing
+                    .split(';')
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+
+                // 去重：注册表里已有的就不再从旧 PATH 里重复添加
+                let mut merged: Vec<String> = registry_dirs.iter().map(|s| s.to_string()).collect();
+                for d in existing_dirs {
+                    if !merged.iter().any(|m| m.eq_ignore_ascii_case(d)) {
+                        merged.push(d.to_string());
+                    }
+                }
+                let joined = merged.join(";");
                 std::env::set_var("PATH", &joined);
-                log_line(&format!("[node-check] 已从注册表刷新 PATH（{} 字符）", joined.len()));
+                log_line(&format!(
+                    "[node-check] 已从注册表刷新 PATH（注册表 {} 项 + 原有 {} 项，合并后 {} 字符）",
+                    registry_dirs.len(),
+                    merged.len() - registry_dirs.len(),
+                    joined.len()
+                ));
             }
         }
     }
