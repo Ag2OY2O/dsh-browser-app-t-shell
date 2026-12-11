@@ -286,6 +286,37 @@ fn replace_executables(extract_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 进程是否还活着（按 pid 查 tasklist）。
+fn is_process_alive(pid: u32) -> bool {
+    let (ok, out) = ps(&format!(
+        "try {{ Get-Process -Id {} -ErrorAction Stop | Out-Null; 'YES' }} catch {{ 'NO' }}",
+        pid
+    ));
+    ok && out.trim().contains("YES")
+}
+
+/// 自动重启失败时给用户一个可见提示。
+///
+/// 【为什么需要】update.exe 是隐藏启动的（CREATE_NO_WINDOW），
+/// 失败只写 update.log 用户永远看不到，只会发现"程序没了"。
+/// 这里弹一个系统 MessageBox，至少告诉他手动去开哪个文件。
+fn notify_user_restart_failed(reason: &str) {
+    let exe = install_dir().join("dsh-local-shell.exe");
+    // 单引号转义：PowerShell 里两个单引号表示一个
+    let msg = format!(
+        "更新已完成，但自动重新打开失败：{}\n\n请手动运行：\n{}",
+        reason,
+        exe.display()
+    )
+    .replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName PresentationFramework; \
+         [System.Windows.MessageBox]::Show('{}','更新提示') | Out-Null",
+        msg
+    );
+    let _ = ps(&script);
+}
+
 /// 【等待主程序退出】轮询同名进程，直到它消失或超时。
 ///
 /// 为什么不用 Wait-Process：它按 PID 等；但主程序重启后 PID 会变，
@@ -331,9 +362,18 @@ fn restart_main() -> Result<(), String> {
         cmd.creation_flags(0x0000_0008 | 0x0000_0200);
     }
     match cmd.spawn() {
-        Ok(_) => {
-            log("已启动新版本主程序");
-            Ok(())
+        Ok(child) => {
+            // 【审核修复】spawn 成功只代表进程创建了，新 exe 仍可能立刻失败
+            // （缺 DLL、文件损坏等）。这里等一小会儿看它是否还活着。
+            let pid = child.id();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let alive = is_process_alive(pid);
+            if alive {
+                log(&format!("已启动新版本主程序（pid={}）", pid));
+                Ok(())
+            } else {
+                Err(format!("新版本启动后立即退出（pid={}），可能是文件损坏或缺依赖", pid))
+            }
         }
         Err(e) => Err(format!("启动主程序失败：{}", e)),
     }
@@ -422,6 +462,19 @@ fn main() {
 
     if latest == cur_tag {
         log("已是最新版本，无需更新（幂等退出）");
+        // 【审核修复】--apply 模式下主程序已经退出了。
+        // 若走到这里（例如另一个更新器刚装完、manifest 已是最新），
+        // 用户点了"更新"却得到一个关着的程序。所以要把它拉回来。
+        if apply_mode {
+            log("仍在 --apply 模式，把程序重新拉起来");
+            match restart_main() {
+                Ok(()) => log("已重新启动"),
+                Err(e) => {
+                    log(&format!("【需要手动处理】自动重启失败：{}", e));
+                    notify_user_restart_failed(&e);
+                }
+            }
+        }
         std::process::exit(0);
     }
 

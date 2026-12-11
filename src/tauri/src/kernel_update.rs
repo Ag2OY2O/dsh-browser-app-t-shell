@@ -15,12 +15,28 @@ use std::process::Command;
 
 /// 列出本机已安装的内核版本，按 semver 从低到高排序（目录名字典序不可靠）。
 ///
-/// 扫描顺序与 kernel-locator.js 保持一致，避免"发现用一个、更新看另一个"：
-///   1. 环境变量 DSH_LOCAL_SHELL_KERNEL 指向的内核（其父目录即 kernels 容器，也可能直接是版本目录）
+/// 【扫描范围】只扫「本程序自己管理」的两处：
+///   1. 环境变量 DSH_LOCAL_SHELL_KERNEL 指向的内核
+///      （其父目录即 kernels 容器，也可能直接是版本目录）
 ///   2. <程序目录>/kernels/
 ///
+/// 【与 kernel-locator.js 的关系 —— 刻意不同，不是 bug】
+/// kernel-locator.js 是**启动时找内核**，会多扫三个兜底位置：
+///   数据根同级 kernels/、%LOCALAPPDATA%/dsh-local-shell/kernels/、~/.dsh/kernels/，
+///   以及 npm 全局安装目录。
+/// 本函数是**更新检查**，只关心程序目录内的内核 —— 理由：
+///   · 更新检查要说的是「把新版本放进 <程序目录>/kernels/」，
+///     列一堆散落在系统各处的内核只会让用户困惑该动哪个
+///   · 万一用户从 npm 全局装过内核，把它列为"已安装"并提示升级
+///     反而可能改坏那份独立安装
 ///
-/// 注意：同一版本可能在多个位置存在，这里按「版本号」去重合并。
+/// 所以两处扫描范围不同是**有意的**。只有一种情况会不一致：
+/// 用户把内核放在那三个兜底位置、而 <程序目录>/kernels/ 是空的 ——
+/// 此时启动能找到内核、更新检查却说"未找到任何已安装内核"。
+/// 那种情况下界面给的是「把内核放进 <程序目录>/kernels/ 或设 DSH_LOCAL_SHELL_KERNEL」
+/// 的明确指引，不会静默失效。
+///
+/// 注意：同一版本可能在两个位置都存在，这里按「版本号」去重合并。
 pub fn installed_kernels() -> Vec<String> {
     fn scan(dir: &std::path::Path, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
