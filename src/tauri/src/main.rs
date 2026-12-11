@@ -29,7 +29,7 @@ mod workspace;
 
 use kernel_update::{
     check_kernel_update, check_kernel_update_structured, install_kernel_version,
-    installed_kernels, looks_like_kernel_dir, parse_new_version_from_msg, remote_versions,
+    installed_kernels, parse_new_version_from_msg, remote_versions,
 };
 use workspace::{check_workspaces, ensure_workspaces_dir, rebuild_workspaces, workspace_log, RebuildMode, WorkspaceCheckResult};
 
@@ -1864,7 +1864,7 @@ fn main() {
 
 #[cfg(test)]
 mod kernel_dir_tests {
-    use super::looks_like_kernel_dir;
+    use crate::kernel_update::looks_like_kernel_dir;
     use std::fs;
 
     fn tmp(name: &str) -> std::path::PathBuf {

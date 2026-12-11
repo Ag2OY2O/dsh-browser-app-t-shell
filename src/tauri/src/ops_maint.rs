@@ -257,6 +257,12 @@ pub fn run_prune_sessions(dry: bool, ids: &[String]) -> Result<serde_json::Value
         return Err(format!("找不到脚本：{}", entry.display()));
     }
 
+    // 【审核修复】文档写着「dry=false 时 ids 必须非空」，但这里没强制。
+    // 空 ids 会拼成 --ids ""，脚本只报笼统的「缺少 --ids」，用户看不出原因。
+    if !dry && ids.is_empty() {
+        return Err("执行删除时必须提供至少一个会话 id".to_string());
+    }
+
     let mut cmd = Command::new("node");
     cmd.arg(&entry);
     if !dry {

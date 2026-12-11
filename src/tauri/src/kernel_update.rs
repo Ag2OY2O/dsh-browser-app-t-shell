@@ -140,6 +140,17 @@ pub fn version_kind(v: &str) -> &'static str {
 /// 【A6-6b】声明 pub：调试后台操作页复用同一套逻辑，
 /// 避免两处实现不一致（后台原来只列本地目录，不联网、不比较通道，明显更弱）。
 pub fn check_kernel_update() -> (String, String) {
+    let (title, msg, _) = check_kernel_update_cached();
+    (title, msg)
+}
+
+/// 一次算完的内核更新检查：文本结果 + 已安装列表 + 远端最高版本。
+///
+/// 【审核修复 2026-12-11】原来 check_kernel_update 与 check_kernel_update_structured
+/// 各自调一遍 remote_versions() 和 installed_kernels()。前者要起 PowerShell 走网络
+/// （超时 12 秒），后者要扫目录，点一次"检查更新"要付两倍代价——
+/// 网络不可达时最坏多等 12 秒。现在只算一次，两个公开函数共用。
+fn check_kernel_update_cached() -> (String, String, Option<String>) {
     let installed = installed_kernels();
     let local = match installed.last() {
         Some(v) => v.clone(),
@@ -147,12 +158,13 @@ pub fn check_kernel_update() -> (String, String) {
             return (
                 "检查内核更新".to_string(),
                 "未找到任何已安装内核。\n\n请任选一种方式：\n  1) 把内核放进 <程序目录>/kernels/<版本>/\n  2) 设置环境变量 DSH_LOCAL_SHELL_KERNEL=<内核目录>".to_string(),
+                None,
             )
         }
     };
     let channels = match remote_versions() {
         Ok(v) => v,
-        Err(e) => return ("检查内核更新失败".to_string(), e),
+        Err(e) => return ("检查内核更新失败".to_string(), e, None),
     };
     // 挑所有通道里 semver 最高的那个作为"远端最新"
     let (best_channel, best_ver) = channels
@@ -215,7 +227,12 @@ pub fn check_kernel_update() -> (String, String) {
             local, best_ver
         ),
     };
-    ("检查内核更新".to_string(), msg)
+    // 【审核修复】远端严格大于本地才给安装目标（不能用字符串不等）
+    let target = match (semver::Version::parse(&best_ver), semver::Version::parse(&local)) {
+        (Ok(r), Ok(l)) if r > l => Some(best_ver.clone()),
+        _ => None,
+    };
+    ("检查内核更新".to_string(), msg, target)
 }
 
 /// 从「检查更新」的结果文本里抠出新版本号。
@@ -231,31 +248,10 @@ pub fn check_kernel_update() -> (String, String) {
 ///
 /// 返回 None = 没有可用更新（已是最新 / 未安装内核 / 检查失败）。
 pub fn check_kernel_update_structured() -> (String, String, Option<String>) {
-    let (title, msg) = check_kernel_update();
-    let installed = installed_kernels();
-    let local = installed.last().cloned().unwrap_or_default();
-
-    let remote = remote_versions().ok().and_then(|channels| {
-        channels
-            .iter()
-            .filter_map(|(_, v)| semver::Version::parse(v).ok().map(|p| (v.clone(), p)))
-            .max_by(|a, b| a.1.cmp(&b.1))
-            .map(|(v, _)| v)
-    });
-
-    // 【审核修复 2026-12-10】原来用字符串不等 r != local 判断，有 bug：
-    // 当本地内核比远端所有频道都新时（例如本地 0.3.0、远端最新 0.2.0），
-    // r != local 仍然成立 → 返回一个**更旧**的版本 → 界面提示用户"升级"到旧版，
-    // 与 msg 里"无需操作"自相矛盾。
-    // 正确做法：只在远端**严格大于**本地时才给安装目标。
-    let target = match (remote.as_ref(), semver::Version::parse(&local)) {
-        (Some(r), Ok(l)) => semver::Version::parse(r)
-            .ok()
-            .filter(|p| p > &l)
-            .map(|_| r.clone()),
-        _ => None,
-    };
-    (title, msg, target)
+    // 【审核修复 2026-12-11】直接复用一次算完的结果。
+    // 原实现自己又调了一遍 installed_kernels() 与 remote_versions()，
+    // 而后者要起 PowerShell 走网络（超时 12 秒）——点一次「检查更新」付双倍代价。
+    check_kernel_update_cached()
 }
 
 /// 【B16】已废弃：改用 check_kernel_update_structured() 直接拿版本号。
@@ -383,7 +379,7 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
     // 不跑 `node bin.js --version` 的原因（已验证）：该文件是转发器，
     // 条件满足时直接 await runCli() 进完整 CLI，--version 会被传下去，
     // 行为取决于内核内部实现。要确认就得读内核源码，越过零耦合边界。
-    let bin = tmp.join("node_modules/@deepseek-ai/dsh/lib/bin.js");
+    let bin = tmp_abs.join("node_modules/@deepseek-ai/dsh/lib/bin.js");
     if !bin.is_file() {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(format!("安装后未找到内核入口，已清理临时目录：\n{}", bin.display()));

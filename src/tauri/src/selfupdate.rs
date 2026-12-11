@@ -87,7 +87,7 @@ fn latest_release_tag() -> Result<String, String> {
     let script = format!(
         "$ProgressPreference='SilentlyContinue'; \
          try {{ (Invoke-RestMethod -Uri 'https://api.github.com/repos/{}/{}/releases/latest' \
-           -Headers @{{'User-Agent'='dsh-local-shell'}}).tag_name }} \
+           -Headers @{{'User-Agent'='dsh-local-shell'}} -TimeoutSec 15).tag_name }} \
          catch {{ Write-Error $_.Exception.Message; exit 1 }}",
         OWNER, REPO
     );

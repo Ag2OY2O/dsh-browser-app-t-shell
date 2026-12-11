@@ -93,4 +93,13 @@ jobs:
           node-version: '24'
       - name: Unit tests
         shell: bash
-        run: node --test 'src/shell/__tests__/*.test.js'
+        run: |
+          # 不用单引号：让 bash 自己展开 glob。若文件被改名/移走，
+          # 展开成空会立刻失败，而不是让 node --test 静默退出 0。
+          files=(src/shell/__tests__/*.test.js)
+          if [ ! -e "${files[0]}" ]; then
+            echo "没有找到任何测试文件，检查路径是否被改动" >&2
+            exit 1
+          fi
+          echo "将要运行 ${#files[@]} 个测试文件"
+          node --test "${files[@]}"

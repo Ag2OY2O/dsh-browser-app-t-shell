@@ -296,8 +296,13 @@ fn wait_for_main_exit(timeout_secs: u64) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
     loop {
         let script = "try { $p = Get-Process -Name 'dsh-local-shell' -ErrorAction Stop; if ($p) { 'RUNNING' } } catch { 'GONE' }";
-        let (_ok, out) = ps(script);
-        if out.trim() == "GONE" {
+        let (ok, out) = ps(script);
+        // 【审核修复】原来把 ps 失败（重定向后 out 是错误信息）当成"还在跑"，
+        // 于是一路轮询到 120 秒超时才放弃。现在：只要不是明确 RUNNING 就认为已退出。
+        if ok && out.trim() == "GONE" {
+            return true;
+        }
+        if !ok || !out.contains("RUNNING") {
             return true;
         }
         if std::time::Instant::now() >= deadline {
