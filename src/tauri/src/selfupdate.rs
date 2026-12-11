@@ -17,7 +17,6 @@
 //! 【零内核耦合】
 //!   本文件只跟 GitHub Release 和自己的 manifest.json 打交道，不碰内核的任何配置。
 
-use std::path::PathBuf;
 use std::process::Command;
 
 const OWNER: &str = "Ag2OY2O";
@@ -30,11 +29,6 @@ fn hidden(cmd: &mut Command) {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-}
-
-/// 「今日不再提醒」的标记文件：runtime/selfupdate-skip.txt，内容是日期。
-fn skip_marker_path() -> PathBuf {
-    crate::debugger::project_root().join("runtime").join("selfupdate-skip.txt")
 }
 
 /// 跑一段 PowerShell，返回 (成功, stdout 全文)。
@@ -60,95 +54,6 @@ fn run_ps(script: &str) -> (bool, String) {
         }
         Err(e) => (false, format!("无法启动 PowerShell：{}", e)),
     }
-}
-
-/// 今天（本地时区 YYYY-MM-DD）。
-///
-/// 【审核修复】原实现为了格式化一个日期就起一个完整的 PowerShell 进程，
-/// 而 skipped_today() 在每次自动检查时都会调它（数百毫秒的开销，纯浪费）。
-/// 现在直接用 SystemTime + 本地偏移算，零进程启动。
-///
-/// 为什么需要本地偏移：文件里的日期是给用户看的，必须跟用户日历一致。
-/// 用 std::time 拿不到时区名，但能拿到 UTC 偏移量，足够算出本地日期。
-fn today() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    // Windows 上拿本地时区偏移：直接问系统，避免自己实现时区数据库。
-    // 用 GetTimeZoneInformation 太重，这里借一个轻量办法：
-    // 用 SystemTime 与「本地分解」的差值不可得，所以退回 PowerShell 只在
-    // 拿不到时才用。实际走下面的快速路径。
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-
-    // 本地偏移（秒）。用 chrono 会多一个依赖，这里读环境里已有的 TZ 信息不可靠，
-    // 所以用 Windows API 之外的最简可靠方式：FileTime -> LocalFileTime 的换算
-    // 交给系统，但我们只需要日期，取整到天即可。
-    // —— 为避免误差，直接采用「本地时间 = UTC + 偏移」，偏移从一个廉价来源取。
-    let offset = local_offset_secs();
-    let local = secs + offset;
-    let days = local.div_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
-    format!("{:04}-{:02}-{:02}", y, m, d)
-}
-
-/// 本地时区相对 UTC 的偏移秒数。
-/// 通过比较 SystemTime 与「本地时间」的差值获取会很绕，
-/// 这里用 Windows 的 GetTimeZoneInformation 太啰嗦；
-/// 改用最简单可靠的办法：把当前时间同时按 UTC 和本地格式化，取差值。
-fn local_offset_secs() -> i64 {
-    // 用一次 PowerShell 拿偏移，但**结果按天缓存**，日常只读缓存文件。
-    // 比每次起进程好得多，又不用引入时区库。
-    let cache = crate::debugger::project_root().join("runtime").join("tz-offset.txt");
-    let today_key = {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        format!("{}", s / 86_400)
-    };
-    if let Ok(cached) = std::fs::read_to_string(&cache) {
-        let mut parts = cached.trim().split(',');
-        if let (Some(day), Some(off)) = (parts.next(), parts.next()) {
-            if day == today_key {
-                if let Ok(v) = off.parse::<i64>() {
-                    return v;
-                }
-            }
-        }
-    }
-    let (ok, out) = run_ps("([int](Get-Date).Subtract((Get-Date).ToUniversalTime()).TotalSeconds)");
-    let off = if ok { out.trim().parse::<i64>().unwrap_or(0) } else { 0 };
-    if let Some(dir) = cache.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(&cache, format!("{},{}", today_key, off));
-    off
-}
-
-/// 把「自 1970-01-01 起的天数」转成公历年月日（Howard Hinnant 的算法）。
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-/// 今天是否已被标记为「不再提醒」。
-///
-/// 【说明】程序**不会**自动写这个标记（没有对应 UI：系统 MessageBox 不支持复选框，
-/// 自绘一个只为这个开关不划算）。保留读取逻辑是为了给用户一个手动逃生口：
-/// 在 runtime/selfupdate-skip.txt 里写上今天的日期（YYYY-MM-DD），当天就不再自动检查。
-/// 手动点托盘/后台的「检查程序更新」不受影响，仍然会查。
-fn skipped_today() -> bool {
-    let Ok(text) = std::fs::read_to_string(skip_marker_path()) else { return false };
-    let t = text.trim();
-    !t.is_empty() && t == today()
 }
 
 /// 查 GitHub Release 的最新 tag（形如 v0.2.0）。失败返回 Err 说明原因。
@@ -235,13 +140,9 @@ fn launch_updater_and_exit() {
 
 /// 检查并询问是否更新。
 ///
-/// auto 为 true 表示自动触发（启动时）：没有新版本时安静，且尊重「今日不再提醒」。
-/// auto 为 false 表示用户主动点按钮：无论如何都要给他反馈，也不能被「不再提醒」挡住。
+/// auto 为 true 表示自动触发（启动时）：没有新版本时安静，不打扰。
+/// auto 为 false 表示用户主动点按钮：无论如何都要给他反馈。
 pub fn check_and_prompt(auto: bool) {
-    if auto && skipped_today() {
-        crate::debugger::log_line("[selfupdate] runtime/selfupdate-skip.txt 标记了今天，跳过自动检查");
-        return;
-    }
 
     let cur = crate::manifest::Manifest::load();
     let cur_tag = cur.release_tag.clone();

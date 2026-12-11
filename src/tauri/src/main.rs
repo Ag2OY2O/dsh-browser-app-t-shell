@@ -1141,6 +1141,64 @@ fn confirm_if_unfinished(action_desc: &str) -> bool {
     }
 }
 
+/// 【P1-补】自动检查内核更新（启动时后台执行，用户不用手动点）。
+///
+/// 【为什么不复用托盘那段】托盘那段会无条件弹窗把结果告诉用户——
+/// 那是"用户主动点了，必须给反馈"的语义。自动检查相反：
+/// **没有新版本时必须安静**，否则每次开机都弹一个"内核已是最新"，
+/// 只会让人想关掉这个程序。
+///
+/// 【触发时机】启动后延迟 30 秒。理由：
+///   1. 刚开机用户正在等界面，内核也在启动，此时跑网络请求会抢资源
+///   2. 让界面的启动提示先出现，别一开机就压一个弹窗上去
+///
+/// 【失败静默但留痕】查不到不弹窗（用户没主动要查，不该被网络问题打扰），
+/// 但一定写日志——排查时能看到"今天自动检查过、失败了"。
+///
+/// 【不自动安装】只提示"有新内核可用"，装不装由用户决定。
+/// 内核是黑盒，自动替换风险太大（可能不兼容当前插件/配置）。
+pub fn auto_check_kernel_update() {
+    // 没装任何内核时不查：那种情况启动流程已经有专门的引导（offer_install_kernel_when_missing）
+    if installed_kernels().is_empty() {
+        debugger::log_line("[kernel-auto-check] 本地没有内核，跳过自动检查（启动流程会引导安装）");
+        return;
+    }
+
+    let (title, msg, target) = check_kernel_update_structured();
+
+    let Some(target) = target else {
+        // 没有新版本 / 查询失败：安静。但记一行日志，便于排查。
+        let brief = msg.lines().next().unwrap_or("").to_string();
+        debugger::log_line(&format!("[kernel-auto-check] 无需更新或查询失败：{}", brief));
+        return;
+    };
+
+    debugger::log_line(&format!(
+        "[kernel-auto-check] 发现新内核 {}，询问用户",
+        target
+    ));
+
+    let ask = format!(
+        "检测到内核新版本 {}。\n\n现在安装吗？\n\n\
+         安装位置：环境变量指定目录优先，否则 <程序目录>/kernels/\n\
+         安装过程会下载依赖，可能需要几分钟；安装期间原有内核不受影响。\n\n\
+         选「否」即可稍后再装（托盘菜单里有「检查内核更新」）。",
+        target
+    );
+    if ask_confirm("发现内核新版本", &ask) {
+        show_message_box(
+            "安装内核更新",
+            "开始安装，完成后会弹窗告知结果。\n请勿关闭这个提示。",
+        );
+        match install_kernel_version(&target) {
+            Ok(ok) => show_message_box("安装完成", &ok),
+            Err(e) => show_message_box("安装失败", &e),
+        }
+    } else {
+        debugger::log_line("[kernel-auto-check] 用户选择稍后再装");
+    }
+}
+
 /// 【P1】给 selfupdate 用的未完成任务数查询。
 ///
 /// 复用 count_unfinished_turns，保持与「退出」「重启内核」完全一致的判定口径——
@@ -1774,10 +1832,20 @@ fn main() {
             // 【P1】启动时检查程序自身更新。
             // 放后台线程 + 延迟 20 秒：刚开机时用户正在等界面，
             // 这时候弹更新框会挡住他要做的事。等界面开好了再问。
-            // auto=true：没有新版本时安静，且尊重「今日不再提醒」。
+            // auto=true：没有新版本时安静。
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_secs(20));
                 crate::selfupdate::check_and_prompt(true);
+            });
+
+            // 【P1-补】启动时自动检查**内核**更新（用户要求）。
+            // 延迟 30 秒，与上面的程序更新检查错开：两者都要联网，
+            // 同时发会让两个 PowerShell 抢网络；而且万一都有新版，
+            // 两个弹窗叠在一起体验很差。
+            // 没有新内核时完全安静（只写日志），不打扰用户。
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                crate::auto_check_kernel_update();
             });
 
             // ③ 等内核就绪 → 用 Tabbit 打开（形态 A：不建 WebView2 窗口）
