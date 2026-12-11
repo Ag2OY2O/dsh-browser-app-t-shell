@@ -16,8 +16,17 @@
 
 ### 修复
 
-- **AGENTS.md 越界扫描**：内核启动时把 `DSH_AGENTS_HOME` 钉在 `data/agents`，
-  不再读用户家目录下的 `~/.agents/AGENTS.md`。便携性恢复。
+- **AGENTS.md 扫描范围收敛到程序目录**：内核启动时把 `DSH_AGENTS_HOME` 钉在 `data/agents`，
+  不再读用户家目录下的 `~/.agents/AGENTS.md`。
+
+  程序目录内可放 AGENTS.md 的位置：
+
+  | 位置 | 说明 |
+  |---|---|
+  | `data/AGENTS.md` | 推荐，目录本来就有 |
+  | `data/agents/AGENTS.md` | 也可以，子目录需自己建 |
+
+  两个位置都会被读取。项目级 AGENTS.md 不受影响，仍跟随工作区。
 
 ### 变更
 
