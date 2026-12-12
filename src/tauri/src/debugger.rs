@@ -1,12 +1,12 @@
-//! 调试后台 · 壳自己的仪表盘（Win32 原生窗口）
+//! 调试后台 · 程序自己的仪表盘（Win32 原生窗口）
 //!
 //! 定位：不是第二个 DSH 客户端。不开会话、不碰内核、不抢会话控制权，
-//! 只做壳侧运维（环境变量 / 工作区 / 日志 / 内核状态 / 手动操作）。
+//! 只做程序侧运维（环境变量 / 工作区 / 日志 / 内核状态 / 手动操作）。
 //!
 //! 为什么用 Win32 而不是 Tauri 窗口：Tauri 子窗口要起 WebView2（实测 +308MB 进程组），
 //! Win32 原生窗口只占 Private 2-3MB，符合"忘杀了也几乎不吃内存"。
 //!
-//! 生命周期：由壳 spawn 并放进 Job Object（壳亡则子亡）；单实例命名 Mutex；
+//! 生命周期：由程序 spawn 并放进 Job Object（程序亡则子亡）；单实例命名 Mutex；
 //! 点 × 隐藏而非退出；托盘「关闭调试后台」直接杀进程。
 
 #![allow(non_snake_case)]
@@ -57,7 +57,7 @@ const IDC_ACT_OPENUI: i32 = 6006;      // 打开/切回界面
 const IDC_ACT_ENV: i32 = 6007;         // 环境变量编辑
 // 【A13】清理运行时垃圾
 const IDC_ACT_CLEAN: i32 = 6008;
-// 【A12】清理空壳会话（手动挡，不自动跑）
+// 【A12】清理空会话（手动挡，不自动跑）
 const IDC_ACT_PRUNE: i32 = 6009;
 // 【A14-2】立即体检（单次探活，一级操作）
 const IDC_ACT_HEALTH: i32 = 6010;
@@ -590,7 +590,7 @@ pub fn project_root() -> std::path::PathBuf {
     std::path::PathBuf::from(".")
 }
 
-/// 把状态渲染成纯文本。零内核耦合：只读 runtime/ 下壳自己的文件，读不到就如实说。
+/// 把状态渲染成纯文本。零内核耦合：只读 runtime/ 下程序自己的文件，读不到就如实说。
 fn render_status() -> String {
     let mut out = String::new();
     let root = project_root();
@@ -654,7 +654,7 @@ fn render_status() -> String {
         _ => out.push_str("  未发现运行中的内核进程\r\n"),
     }
 
-    // === 壳进程状态 ===
+    // === 程序进程状态 ===
     out.push_str("\r\n[主程序进程]\r\n");
     match find_shell_pid() {
         Some(pid) => {
@@ -673,13 +673,13 @@ fn render_status() -> String {
 }
 
 /// 【补阶段1】日志全文渲染：给可滚动 EDIT 用，不再截成末 8 行。
-/// 只读 runtime/ 下壳自己写的日志，不读内核数据（零耦合）。
+/// 只读 runtime/ 下程序自己写的日志，不读内核数据（零耦合）。
 fn render_log_text() -> String {
     let root = project_root();
     let mut out = String::new();
-    // 只列本壳自己真实会写的日志。
-    // sidecar 的日志走 stderr 管道，已被壳读走并入 debugger.log，不单独落文件；
-    // 内核日志属于内核自己的数据（data/logs/），壳不读（零耦合原则）。
+    // 只列本程序自己真实会写的日志。
+    // sidecar 的日志走 stderr 管道，已被程序读走并入 debugger.log，不单独落文件；
+    // 内核日志属于内核自己的数据（data/logs/），程序不读（零耦合原则）。
     // 早先这里列了 sidecar.log / kernel.log，永远显示"文件不存在"，纯噪音。
     // 【A14-1】health.log 也在这里列：它是 A14 健康监视的记录，
     // 时间戳同样是 "[<unix秒>]"，与本函数下面按启动时刻过滤的逻辑天然兼容。
@@ -769,7 +769,7 @@ fn find_kernel_pids() -> Option<Vec<u32>> {
     Some(pids)
 }
 
-/// 查壳进程 pid（按 exe 名找，排除自己）
+/// 查程序进程 pid（按 exe 名找，排除自己）
 fn find_shell_pid() -> Option<u32> {
     use std::process::Command;
     let me = unsafe { GetCurrentProcessId() };
@@ -1139,7 +1139,7 @@ fn to_crlf(s: &str) -> String {
 /// force_restart = true 时传 --force-restart，让 sidecar 停掉旧内核再起新的；
 /// false 只是复连（拿当前地址）。
 ///
-/// 为什么不开窗口：调试后台的职责是诊断和运维，开窗口是壳的事。
+/// 为什么不开窗口：调试后台的职责是诊断和运维，开窗口是程序的事。
 /// 这里只把地址和日志显示给用户，需要窗口时用户自己从托盘开。
 /// 【A15】跑 sidecar 并等到 ready 帧就返回，不等进程结束。
 ///
@@ -1263,7 +1263,7 @@ fn run_sidecar_and_get_url(force_restart: bool) -> String {
     let _ = &early;
 
     // 【修复】sidecar 在「已有实例」时只输出 {"event":"reused"}，**不带 url**：
-    //   stderr: [sidecar] 已有 sidecar 实例在运行，本次退出（由壳复用已有内核）
+    //   stderr: [sidecar] 已有 sidecar 实例在运行，本次退出（由程序复用已有内核）
     //   stdout: {"event":"reused","message":"已有 sidecar 实例"}
     // 这是 sidecar 的设计——复用时不重复报地址。但地址其实写在 runtime/shell-state.json 里，
     // 由持有锁的那个实例维护。所以拿不到 stdout 的 url 时，回退读状态文件。
@@ -1303,7 +1303,7 @@ fn run_sidecar_and_get_url(force_restart: bool) -> String {
     msg
 }
 
-/// 【A6-6c】三级确认：要求输入指定关键词才放行。供壳（main.rs）与调试后台共用。
+/// 【A6-6c】三级确认：要求输入指定关键词才放行。供程序（main.rs）与调试后台共用。
 ///
 /// parent 传 0（空句柄）表示没有父窗口，此时不做模态禁用。
 /// 返回 true = 用户输对了关键词并点了确定。
@@ -1345,7 +1345,7 @@ pub fn ask_keyword_confirm(body: &str, keyword: &str) -> bool {
 ///
 /// 注意：与官方 Desktop 的「检查更新」语义不同，**不要对齐**：
 ///   官方 = Electron 单体应用，更新换整个 app
-///   我们 = 壳 + 内核分离，只换 kernels/<ver>/
+///   我们 = 程序 + 内核分离，只换 kernels/<ver>/
 /// 架构不同，更新对象就不同，硬对齐反而是错的。
 fn check_kernel_update() -> String {
     let (title, body) = crate::check_kernel_update();
@@ -1739,7 +1739,7 @@ pub fn read_url_from_shell_state() -> Option<String> {
         .map(|u| u.to_string())
 }
 
-/// 数「未完成任务」。读壳状态文件里的字段，读不到就返 0（不阻断操作）。
+/// 数「未完成任务」。读运行状态文件里的字段，读不到就返 0（不阻断操作）。
 fn count_unfinished_turns() -> usize {
     let root = project_root();
     let p = root.join("runtime/shell-state.json");
@@ -2149,7 +2149,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 mk_act_btn("环境变量编辑", IDC_ACT_ENV, 486, 142, 180);
                 // 【A13】第 3 行：清理运行时垃圾
                 mk_act_btn("清理运行时垃圾", IDC_ACT_CLEAN, 22, 184, 220);
-                mk_act_btn("清理空壳会话", IDC_ACT_PRUNE, 254, 184, 220);
+                mk_act_btn("清理空会话", IDC_ACT_PRUNE, 254, 184, 220);
                 mk_act_btn("立即体检", IDC_ACT_HEALTH, 486, 184, 180);
                 mk_act_btn("关闭调试后台", IDC_ACT_CLOSE_SELF, 22, 226, 220);
                 // 【审核修复】原来写 y=176，与第 3 行（184..216）重叠；
@@ -2483,12 +2483,12 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                             // 【A13】清理运行时垃圾：先干跑展示清单，确认后才真删。
                             // 规则（在 tools/clean-runtime.js 里）：
                             //   截图/临时脚本 >7 天、备份存档 >30 天；
-                            //   锁文件、日志、壳状态、手工排查工具按白名单永不删。
+                            //   锁文件、日志、运行状态、手工排查工具按白名单永不删。
                             match crate::ops_maint::run_clean_runtime(false) {
                                 Ok((0, _)) => {
                                     set_act_output(
                                         h,
-                                        "✅ 没有需要清理的文件。\n\n                                         runtime/ 里现存内容都在保留期内，或命中白名单：\n                                         · 锁文件 / 日志 / 壳状态 —— 永不按年龄删\n                                         · 手工排查工具（负向测试、隔离测试）—— 按名字保留\n
+                                        "✅ 没有需要清理的文件。\n\n                                         runtime/ 里现存内容都在保留期内，或命中白名单：\n                                         · 锁文件 / 日志 / 运行状态 —— 永不按年龄删\n                                         · 手工排查工具（负向测试、隔离测试）—— 按名字保留\n
                                          规则：截图与一次性脚本超 7 天、备份存档超 30 天才清。\n",
                                     );
                                 }
@@ -2497,7 +2497,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                         "确认清理运行时垃圾",
                                         &format!(
                                             "将删除 runtime/ 下 {} 项过期文件：\n\n{}
-                                             规则说明：\n                                             · 调试截图、一次性排查脚本：超过 7 天\n                                             · 备份存档（.bak/.off/_task-backup-*.xml）：超过 30 天\n                                             · 锁文件、日志、壳状态、手工排查工具：一律不动\n
+                                             规则说明：\n                                             · 调试截图、一次性排查脚本：超过 7 天\n                                             · 备份存档（.bak/.off/_task-backup-*.xml）：超过 30 天\n                                             · 锁文件、日志、运行状态、手工排查工具：一律不动\n
                                              删除后不可恢复。继续吗？",
                                             n, report
                                         ),
@@ -2524,23 +2524,28 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                             }
                         }
                         IDC_ACT_PRUNE => {
-                            // 【A12】清理空壳会话：手动挡，绝不自动跑。
+                            // 【A12】清理空会话：手动挡，绝不自动跑。
                             // 先干跑列清单 → 带警告的二级确认 → 按 id 精确删除。
-                            // 脚本侧还有五条安全约束（只删空壳/宽限期/摘登记+三关自检/
-                            // 原子写/路径必须在 sessions 之下），壳不重复实现。
+                            // 脚本侧还有五条安全约束（只删空会话/宽限期/摘登记+三关自检/
+                            // 原子写/路径必须在 sessions 之下），程序不重复实现。
                             match crate::ops_maint::run_prune_sessions(true, &[]) {
                                 Ok(v) => {
                                     let count = v["count"].as_u64().unwrap_or(0);
                                     if count == 0 {
                                         set_act_output(
                                             h,
-                                            "✅ 没有空壳会话。\n\n                                             判据（两条都算空壳）：\n                                             · 有日志但零对话（只有初始化事件）\n                                             · 空目录（连 session.v4.jsonl.zstd 都没有）\n
-                                             有对话的会话一律不碰；7 天内的也不碰。\n",
+                                            concat!(
+                                                "✅ 没有空会话。\n\n",
+                                                "判据（两条都算空会话）：\n",
+                                                "· 有日志但零对话（只有初始化事件）\n",
+                                                "· 空目录（连 session.v4.jsonl.zstd 都没有）\n",
+                                                "有对话的会话一律不碰；7 天内的也不碰。\n"
+                                            ),
                                         );
                                         return 0;
                                     }
 
-                                    let mut report = format!("发现 {} 个空壳会话：\n\n", count);
+                                    let mut report = format!("发现 {} 个空会话：\n\n", count);
                                     let mut ids: Vec<String> = Vec::new();
                                     if let Some(items) = v["items"].as_array() {
                                         for it in items {
@@ -2564,9 +2569,9 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                     set_act_output(h, &report);
 
                                     let ok = ask_yes_no(
-                                        "确认清理空壳会话（不可撤销）",
+                                        "确认清理空会话（不可撤销）",
                                         &format!(
-                                            "将删除以下 {} 个空壳会话：\n\n{}
+                                            "将删除以下 {} 个空会话：\n\n{}
                                              ⚠ 警告：\n                                             · 删除后不可恢复，会话目录会被整个移除\n                                             · 同时会从 workspace.json 摘除对应登记\n                                             · 只删「零对话」或「空目录」，有对话的一律不碰\n                                             · 删除前会做三关自检，任一不过就整体放弃\n
                                              确定要清理吗？",
                                             count, report
@@ -2586,7 +2591,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                             let f = v2["failed"].as_u64().unwrap_or(0);
                                             let reg = v2["removedReg"].as_u64().unwrap_or(0);
                                             let mut s = format!(
-                                                "✅ 已删除 {} 个空壳会话，摘除登记 {} 条\n",
+                                                "✅ 已删除 {} 个空会话，摘除登记 {} 条\n",
                                                 d, reg
                                             );
                                             if f > 0 {
@@ -2608,13 +2613,13 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                     }
                                 }
                                 Err(e) => {
-                                    set_act_output(h, &format!("❌ 读取空壳清单失败：\n{}", e))
+                                    set_act_output(h, &format!("❌ 读取空会话清单失败：\n{}", e))
                                 }
                             }
                         }
                         IDC_ACT_CLOSE_SELF => {
                             // 与托盘「关闭调试后台」同一行为：结束本调试进程。
-                            // 壳进程与内核不受影响（调试后台是独立进程）。
+                            // 程序进程与内核不受影响（调试后台是独立进程）。
                             std::process::exit(0);
                         }
                         IDC_ACT_SELF_UPDATE => {
@@ -2686,7 +2691,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                             }
                         }
                         IDC_ACT_OPENUI => {
-                            // 【A6-6b】打开/切回界面：复用壳的 show_or_open_dsh。
+                            // 【A6-6b】打开/切回界面：复用程序的 show_or_open_dsh。
                             // 它内含窗口去重（句柄优先 → 标题筛选 → 防连点），
                             // 所以从后台调用也不会开出多个窗口。
                             // 安全红线：只切前台或开新窗，绝不关闭任何用户窗口。
@@ -3008,7 +3013,7 @@ pub fn run() -> i32 {
         0
     }
 }
-// ============ 由壳调用：Job Object + 唤起/关闭 ============
+// ============ 由程序调用：Job Object + 唤起/关闭 ============
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -3082,10 +3087,10 @@ const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
 const PROCESS_SET_QUOTA: u32 = 0x0100;
 const PROCESS_TERMINATE: u32 = 0x0001;
 
-/// 全局持有 Job 句柄：壳进程结束时句柄关闭 → 内核杀掉 Job 内所有进程。
+/// 全局持有 Job 句柄：程序进程结束时句柄关闭 → 内核杀掉 Job 内所有进程。
 static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
-/// 创建「壳亡则子亡」的 Job Object。壳启动时调一次。
+/// 创建「程序亡则子亡」的 Job Object。程序启动时调一次。
 pub fn ensure_kill_on_close_job() -> bool {
     if JOB.get().is_some() { return true; }
     unsafe {
@@ -3112,7 +3117,7 @@ pub fn ensure_kill_on_close_job() -> bool {
     }
 }
 
-/// 把指定 pid 加入 Job（壳拉起调试进程后调用）
+/// 把指定 pid 加入 Job（程序拉起调试进程后调用）
 pub fn assign_to_job(pid: u32) -> bool {
     let Some(&job) = JOB.get() else {
         log_line(&format!("[job] assign pid={} 失败：Job 尚未创建", pid));
@@ -3136,12 +3141,12 @@ pub fn assign_to_job(pid: u32) -> bool {
     }
 }
 
-/// 壳单实例锁的句柄。存起来是为了「重启壳」时能主动释放。
+/// 程序单实例锁的句柄。存起来是为了「重启程序」时能主动释放。
 static SHELL_INSTANCE_HANDLE: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
 
-/// 释放壳单实例锁（供「重启壳」使用）。
+/// 释放程序单实例锁（供「重启程序」使用）。
 ///
-/// 为什么需要：重启壳的流程是"启动新进程 → 自己退出"。
+/// 为什么需要：重启程序的流程是"启动新进程 → 自己退出"。
 /// 如果不断开旧进程持有的锁，新进程启动时会被判定为"已有实例"，
 /// 只激活窗口就退出 —— 重启实际上没发生，工作区检查也不会重跑。
 ///
@@ -3152,12 +3157,12 @@ pub fn release_shell_single_instance() {
         if *h != 0 {
             CloseHandle(*h as *mut c_void);
             *h = 0;
-            log_line("[shell] 已释放单实例锁（准备重启壳）");
+            log_line("[shell] 已释放单实例锁（准备重启程序）");
         }
     }
 }
 
-/// 壳本体单实例锁：创建一个命名 Mutex，返回 true 表示本进程是唯一实例。
+/// 程序本体单实例锁：创建一个命名 Mutex，返回 true 表示本进程是唯一实例。
 ///
 /// 关键点：返回的句柄必须**活到进程结束**，句柄一关锁就释放，第二个实例就能进来了。
 /// 所以这里 `mem::forget` 掉，故意不释放 —— 进程退出时由系统回收。
@@ -3169,16 +3174,16 @@ pub fn acquire_shell_single_instance() -> bool {
         let name = wide("Global\\DshShellSingleInstance");
         let mtx = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
         if mtx.is_null() {
-            // 拿不到句柄：宁可允许启动，也不要因为锁机制本身故障而打不开壳
+            // 拿不到句柄：宁可允许启动，也不要因为锁机制本身故障而打不开程序
             log_line("[shell] 单实例锁创建失败，本次不限制多实例");
             return true;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            log_line("[shell] 检测到已有壳实例在运行，本次退出");
+            log_line("[shell] 检测到已有程序实例在运行，本次退出");
             return false;
         }
         // 句柄存进全局，进程存活期间一直持有；
-        // 「重启壳」时通过 release_shell_single_instance 主动释放，
+        // 「重启程序」时通过 release_shell_single_instance 主动释放，
         // 让新进程能接管，而不是被自己的锁挡住。
         if let Ok(mut h) = SHELL_INSTANCE_HANDLE.lock() {
             *h = mtx as usize;
@@ -3187,7 +3192,7 @@ pub fn acquire_shell_single_instance() -> bool {
     }
 }
 
-/// 唤起调试后台：已存在则置顶并返回 true；不存在返回 false（由壳去 spawn）。
+/// 唤起调试后台：已存在则置顶并返回 true；不存在返回 false（由程序去 spawn）。
 pub fn bring_to_front_if_exists() -> bool {
     unsafe {
         let cls = wide(WND_CLASS);
@@ -3216,7 +3221,7 @@ pub fn kill_existing() -> bool {
         ok
     }
 }
-/// 写日志到 runtime/debugger.log（壳是 GUI 进程，stderr 无人接收，必须落盘）
+/// 写日志到 runtime/debugger.log（程序是 GUI 进程，stderr 无人接收，必须落盘）
 pub fn log_line(msg: &str) {
     let dir = project_root().join("runtime");
     let _ = std::fs::create_dir_all(&dir);

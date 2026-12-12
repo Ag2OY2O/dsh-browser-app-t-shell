@@ -18,7 +18,7 @@ use crate::debugger::{log_line, project_root};
 ///
 /// 责任边界：
 ///   首次运行引导（--first-run）负责询问并安装 Node（装到系统，通用组件）
-///   壳启动时若仍缺 Node，只明确报错并指引用户重跑安装程序
+///   程序启动时若仍缺 Node，只明确报错并指引用户重跑安装程序
 pub fn node_error_hint(e: &std::io::Error) -> String {
     let kind = e.kind();
     if kind == std::io::ErrorKind::NotFound {
@@ -32,7 +32,7 @@ pub fn node_error_hint(e: &std::io::Error) -> String {
 /// 【B02】读内核声明的 Node 版本要求，与当前 Node 版本比对。
 ///
 /// 为什么运行时查而不是写死：内核 package.json 的 engines 字段随内核版本变，
-/// 写死会让壳在内核升级后误判，必须运行时查。
+/// 写死会让程序在内核升级后误判，必须运行时查。
 ///
 /// 返回 Ok(()) = 满足或内核没声明；Err(提示) = 不满足，提示里写明要求/当前/怎么办。
 /// 本函数不启动内核，只读文件，所以不会因 Node 缺失而卡死。

@@ -3,8 +3,8 @@
  * sidecar —— DSH-Local-Shell 编排主入口
  *
  * 职责链：发现内核 → 复连或拉起内核 → 输出 web URL。
- * 输出协议（stdout，Tauri 壳读）：一行 JSON {"event":"ready","url":...} 或 {"event":"error",...}
- * 纪律：本文件不含任何 DSH 语义（五道墙），Tauri 壳只消费 stdout 的 URL。
+ * 输出协议（stdout，Tauri 程序读）：一行 JSON {"event":"ready","url":...} 或 {"event":"error",...}
+ * 纪律：本文件不含任何 DSH 语义（五道墙），Tauri 程序只消费 stdout 的 URL。
  */
 const path = require("node:path");
 const { discoverKernelDir } = require("./kernel-locator");
@@ -97,7 +97,7 @@ function acquireSidecarLock(projectRoot) {
     //
     // 不能用 process.kill(pid, 0) 判断：那个只能确认"这个 PID 有没有进程"，
     // 而 PID 会被系统复用——上一个 sidecar 死了，它的 PID 可能已经给了一个完全无关的进程，
-    // 于是锁被误判成"仍被持有"，壳就永远起不来（实测踩过）。
+    // 于是锁被误判成"仍被持有"，程序就永远起不来（实测踩过）。
     //
     // 正确做法：查该 PID 的进程名，必须是 node 才算持有者还活着。
     let holderPid = 0;
@@ -148,7 +148,7 @@ function isSidecarAlive(pid) {
 /**
  * 强制重启模式：跳过单实例锁与复连，先停掉在跑的内核，再重新拉起。
  *
- * 由壳在「重启内核（会中断）」菜单里以 `node sidecar.js --force-restart` 调用。
+ * 由程序在「重启内核（会中断）」菜单里以 `node sidecar.js --force-restart` 调用。
  * 与普通启动的区别：普通启动发现已有内核就复连复用；这个模式必须换掉它。
  */
 const FORCE_RESTART = process.argv.includes("--force-restart");
@@ -171,7 +171,7 @@ async function main() {
   } else {
     lock = acquireSidecarLock(lockRoot);
     if (!lock) {
-      log("已有 sidecar 实例在运行，本次退出（由壳复用已有内核）");
+      log("已有 sidecar 实例在运行，本次退出（由程序复用已有内核）");
       process.stdout.write(JSON.stringify({ event: "reused", message: "已有 sidecar 实例" }) + "\n");
       process.exit(0);
     }
@@ -185,7 +185,7 @@ async function main() {
 
   // 2) 数据根：沿用已验证的 D 盘布局；workspace 用当前目录
   const env = process.env;
-  // 数据根用壳专属变量，避免与其他 DSH 客户端共用同一个数据目录互相污染。
+  // 数据根用程序专属变量，避免与其他 DSH 客户端共用同一个数据目录互相污染。
   // 便携优先：环境变量 > 项目内 ./data > 平台兜底
   const rootInfo = resolveDataRoot(env);
   const dshHome = rootInfo.dir;
@@ -219,7 +219,7 @@ async function main() {
     },
   });
 
-  // 5) 向壳报 URL（stdout 唯一协议帧）。运行态已由 kernel-runner 写进 runtime/shell-state.json
+  // 5) 向程序报 URL（stdout 唯一协议帧）。运行态已由 kernel-runner 写进 runtime/shell-state.json
   process.stdout.write(JSON.stringify({ event: "ready", url: httpUrl, reused, kernelVersion: kernel.version || "env" }) + "\n");
 
   // 【A14】启动健康监视：补「卡死但不退出」的盲区。
@@ -230,7 +230,7 @@ async function main() {
     log,
   });
 
-  // sidecar 常驻：内核活着它就活着；内核退出时标记并退出（Tauri 壳据此决策重拉/恢复页）
+  // sidecar 常驻：内核活着它就活着；内核退出时标记并退出（Tauri 程序据此决策重拉/恢复页）
   if (proc) {
     proc.on("exit", () => {
       log("内核已退出，sidecar 收尾");

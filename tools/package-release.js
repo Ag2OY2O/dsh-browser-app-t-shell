@@ -4,10 +4,10 @@
  *
  * 【为什么存在】
  *   update.exe 下载的是整包 zip，不是单个 exe。
- *   整包替换避免「主壳已更新、update.exe 还是旧的」这种混合状态。
+ *   整包替换避免「主程序已更新、update.exe 还是旧的」这种混合状态。
  *
  * 【zip 里放什么】
- *   - dsh-local-shell.exe  主壳
+ *   - dsh-local-shell.exe  主程序
  *   - update.exe           更新器自己（自更新）
  *   - uninstall.exe        卸载器
  *   install.exe 不放：它已并入 NSIS 安装包，不是独立文件。

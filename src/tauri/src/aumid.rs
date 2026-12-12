@@ -1,8 +1,8 @@
 //! 应用身份（AppUserModelID）注册（A7-1）。
 //!
 //! ## 问题
-//! 壳的所有弹窗原来借 PowerShell 弹（[System.Windows.MessageBox]::Show），
-//! 所以任务栏和通知里显示的是 PowerShell 的图标与名字，而不是壳自己。
+//! 程序的所有弹窗原来借 PowerShell 弹（[System.Windows.MessageBox]::Show），
+//! 所以任务栏和通知里显示的是 PowerShell 的图标与名字，而不是程序自己。
 //!
 //! ## 原理
 //! Windows 靠 AppUserModelID（AUMID）区分应用身份。规则：
@@ -11,7 +11,7 @@
 //! 两者都有，系统才知道「这个进程属于哪个应用」。
 //!
 //! ## 为什么不用 PowerShell 弹窗
-//! PowerShell 起的子进程继承 PowerShell 的身份，改不了。要用壳的身份，
+//! PowerShell 起的子进程继承 PowerShell 的身份，改不了。要用程序的身份，
 //! 必须自己创建窗口（MessageBoxW 是进程内调用，继承当前进程身份）。
 
 use std::ffi::c_void;
@@ -30,7 +30,7 @@ extern "system" {
     fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, ty: u32) -> i32;
 }
 
-/// 壳的 AUMID。格式约定：公司.产品.组件。
+/// 程序的 AUMID。格式约定：公司.产品.组件。
 pub const AUMID: &str = "DshLocalShell.Portable.Shell";
 
 fn wide(s: &str) -> Vec<u16> {
@@ -83,9 +83,9 @@ fn reg_add(key: &str, name: &str, value: &str) {
     let _ = cmd.output();
 }
 
-/// 原生信息框（进程内调用，继承壳的身份）。
+/// 原生信息框（进程内调用，继承程序的身份）。
 ///
-/// 与 PowerShell 版相比：无子进程、无启动延迟、图标是壳自己的。
+/// 与 PowerShell 版相比：无子进程、无启动延迟、图标是程序自己的。
 /// 带自动消失的提示框：到点自动关闭，用户也可手动点「确定」提前关。
 ///
 /// 做法：起一个后台线程 Sleep 到点后，用 FindWindowW 找到这个标题的弹窗

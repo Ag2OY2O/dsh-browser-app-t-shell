@@ -1,8 +1,8 @@
 //! DSH 更新器（B11a）。
 //!
 //! 【为什么是独立 exe】
-//!   主壳正在运行时，Windows 不允许替换它自己的 exe。
-//!   所以必须由一个独立进程来替换主壳。
+//!   主程序正在运行时，Windows 不允许替换它自己的 exe。
+//!   所以必须由一个独立进程来替换主程序。
 //!
 //! 【为什么用 PowerShell 而不是 reqwest】
 //!   本项目强依赖 Windows，PowerShell 必然存在。
@@ -224,7 +224,7 @@ fn replace_executables(extract_dir: &Path) -> Result<(), String> {
     let self_old = dir.join("update.exe.old");
     let new_self = extract_dir.join("update.exe");
 
-    // 前置校验：新 update.exe 必须存在且大小合理（防止解压出空壳）
+    // 前置校验：新 update.exe 必须存在且大小合理（防止解压出空占位）
     if !new_self.is_file() {
         return Err(format!("解压目录里没有 update.exe：{}", new_self.display()));
     }

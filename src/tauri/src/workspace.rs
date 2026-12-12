@@ -1,9 +1,9 @@
-//! 工作区路径检查（L1 壳侧的只读诊断模块）
+//! 工作区路径检查（L1 程序侧的只读诊断模块）
 //!
 //! 【红线】只读 workspace.json、只 mkdir 建目录。
 //! 绝不写 workspace.json、绝不改会话 cwd、绝不调 create/delete。
 //! 理由见 docs/DESIGN-workspace-check.md 第二节（Hermes 五次事故：
-//! 改 workspace.json 漏字段 → ZodError → workspace 插件拒绝加载 → 5 个服务级联 pending → 用户被困空壳）。
+//! 改 workspace.json 漏字段 → ZodError → workspace 插件拒绝加载 → 5 个服务级联 pending → 用户被困在空状态）。
 //! 最坏结果 = 建了个空目录，不会炸 DSH。
 //!
 //! 本模块被 main.rs（启动时异步检查、托盘菜单）和 debugger.rs（列表界面）共用。

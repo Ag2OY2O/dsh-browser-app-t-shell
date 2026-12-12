@@ -1,4 +1,4 @@
-//! DSH-Local-Shell · L1 窗口壳
+//! DSH-Local-Shell · L1 窗口程序
 //! 职责（宪法）：窗口 + 托盘 + 进程生死。不含任何 DSH 语义。
 //! 与 sidecar 的协议：spawn 之，读 stdout 的 {"event":"ready","url":...} 单帧，导航 WebView。
 
@@ -107,7 +107,7 @@ fn show_message_box(title: &str, message: &str) {
     // 【A7-2】改为原生 MessageBoxW。
     // 原来起 powershell 子进程调 [System.Windows.MessageBox]::Show —— 弹窗继承
     // PowerShell 的身份，任务栏与通知里显示的是 PowerShell 图标和名字。
-    // 进程内调用 MessageBoxW 才能继承壳自己的 AUMID。
+    // 进程内调用 MessageBoxW 才能继承程序自己的 AUMID。
     // 附带好处：不再每弹一次起一个 powershell（原来要 200-400ms）。
     aumid::message_box(title, message);
 }
@@ -466,7 +466,7 @@ mod dshwin {
     /// 【为什么不能只调 SetForegroundWindow】Windows 有前台锁：
     /// 只有「当前前台进程」或「刚收到用户输入」的进程才能成功把别的窗口提到前台，
     /// 后台进程调用会被**静默忽略**（不报错、窗口不动）。
-    /// 壳常驻托盘，几乎永远不是前台进程，所以裸调基本必然失败。
+    /// 程序常驻托盘，几乎永远不是前台进程，所以裸调基本必然失败。
     ///
     /// 【解法】AttachThreadInput 临时把我们的输入队列与前台窗口的合并，
     /// 这样系统认为我们"有资格"，SetForegroundWindow 才生效。用完立刻解绑。
@@ -612,13 +612,13 @@ fn opening_flag() -> &'static Arc<Mutex<bool>> {
 //   · 关掉一个窗口不会改变其它窗口的句柄（B 原/现句柄一致）
 //   · spawn 前后枚举做差集，新增窗口唯一，标题即我们传入的页面标题
 // 所以句柄是"精确获得"而非"按时间猜"，可以安全地用来切前台。
-// 落盘到 runtime/ 是为了让壳重启后还能连上同一个窗口。
+// 落盘到 runtime/ 是为了让程序重启后还能连上同一个窗口。
 
 fn handle_store_path() -> std::path::PathBuf {
     debugger::project_root().join("runtime/window-handle.json")
 }
 
-/// 读上次保存的窗口句柄（壳重启后仍可用）
+/// 读上次保存的窗口句柄（程序重启后仍可用）
 fn load_saved_handle() -> Option<isize> {
     let s = std::fs::read_to_string(handle_store_path()).ok()?;
     let v = serde_json::from_str::<serde_json::Value>(&s).ok()?;
@@ -652,7 +652,7 @@ pub fn show_or_open_dsh(url: &str) {
                 return;
             }
         }
-        // ② 次快：标题筛选出的候选里找（只在壳重启后句柄丢失时才走到这里）
+        // ② 次快：标题筛选出的候选里找（只在程序重启后句柄丢失时才走到这里）
         if let Some(h) = dshwin::find_dsh_window() {
             dshwin::focus_window(h);
             save_handle(h as isize);
@@ -943,7 +943,7 @@ process.stdout.write(String(Math.max(0,start-end)));
 
 /// 同步询问确认（是/否）。用于退出拦截，必须拿到用户决定才能继续。
 fn ask_confirm(title: &str, message: &str) -> bool {
-    // 【A7-2】同 show_message_box：改原生，继承壳的 AUMID 身份。
+    // 【A7-2】同 show_message_box：改原生，继承程序的 AUMID 身份。
     return aumid::ask_yes_no(title, message);
 
     #[allow(unreachable_code)]
@@ -997,10 +997,10 @@ fn write_exit_marker(clean: bool) {
     let _ = std::fs::write(&path, body);
 }
 
-/// 激活已在运行的 DSH 窗口（供第二个壳实例调用）。
+/// 激活已在运行的 DSH 窗口（供第二个程序实例调用）。
 ///
 /// 走和托盘点击完全相同的路径：先查保存的句柄，失效再按标题串联筛选。
-/// 找不到窗口就什么都不做——此时那个壳可能还没开窗，不能因此报错。
+/// 找不到窗口就什么都不做——此时那个程序可能还没开窗，不能因此报错。
 fn activate_existing_window() {
     #[cfg(windows)]
     {
@@ -1076,7 +1076,7 @@ fn first_ready_url(stdout: &str) -> Option<String> {
     }
 
     // 【修复重连失效】sidecar 在「已有实例在跑」时只输出 {"event":"reused"}，不带 url：
-    //   stderr: [sidecar] 已有 sidecar 实例在运行，本次退出（由壳复用已有内核）
+    //   stderr: [sidecar] 已有 sidecar 实例在运行，本次退出（由程序复用已有内核）
     //   stdout: {"event":"reused","message":"已有 sidecar 实例"}
     // 这时 stdout 里找不到 url，但地址其实由持锁实例写在 runtime/shell-state.json。
     // 不回退读它 → 用户点「重连内核」得到「没有拿到内核地址」（实测踩到）。
@@ -1241,22 +1241,22 @@ fn chrono_now() -> String {
 fn main() {
     // 【A7-1】声明应用身份。必须早于任何窗口和弹窗 ——
     // AUMID 影响任务栏图标、通知来源和弹窗归属，晚了就不生效。
-    // 两个入口（壳本体 / --debugger）都要有身份，所以放在分支之前。
+    // 两个入口（程序本体 / --debugger）都要有身份，所以放在分支之前。
     aumid::register();
 
 
     // 【双入口】同一个 exe 承担两种角色，靠命令行参数区分：
-    //   无参数            → 壳本体（托盘守护）
+    //   无参数            → 程序本体（托盘守护）
     //   --debugger        → 调试后台（Win32 原生窗口，独立进程）
-    // 这样只需分发一个 exe，且壳能用 current_exe() 稳定拉起它。
+    // 这样只需分发一个 exe，且程序能用 current_exe() 稳定拉起它。
     if std::env::args().nth(1).as_deref() == Some("--debugger") {
         std::process::exit(debugger::run());
     }
 
     // 【B11】首次运行引导：由 NSIS 安装完成后调起。
     //
-    // 为什么放主壳而不是独立 install.exe：
-    //   主壳已有「读内核 engines / 检查 Node」能力（B02/B03），
+    // 为什么放主程序而不是独立 install.exe：
+    //   主程序已有「读内核 engines / 检查 Node」能力（B02/B03），
     //   加个模式就能复用，不必另造进程、另写 UI。
     //
     // 完成条件：内核存在 + Node 满足要求 → 返回，继续走正常启动流程。
@@ -1265,10 +1265,10 @@ fn main() {
     }
 
     // 【B22】清空外部 DSH_* 变量（在内核 spawn 前由 kernel-runner 再做一次，
-    // 这里清是为了让壳自己读环境时也不被污染）
-    // 注：实际隔离在 src/shell/kernel-runner.js:33 完成，壳侧只负责不主动注入。
+    // 这里清是为了让程序自己读环境时也不被污染）
+    // 注：实际隔离在 src/shell/kernel-runner.js:33 完成，程序侧只负责不主动注入。
 
-    // 单实例锁：防止快速双击起两个壳 / 两个托盘图标 / 两个 sidecar 抢同一端口。
+    // 单实例锁：防止快速双击起两个程序实例 / 两个托盘图标 / 两个 sidecar 抢同一端口。
     //
     // 第二个实例的行为 = 激活已有 DSH 窗口，然后退出。
     // 不弹窗（快速双击每次都弹太吵），也不完全静默——
@@ -1306,10 +1306,10 @@ fn main() {
             //   force-restart-kernel: 真停内核再起。会中断正在跑的任务，必须二次确认。
             let reconnect_item = MenuItem::with_id(app, "reconnect-kernel", "重连内核（不动进程，只换连接）", true, None::<&str>)?;
             let force_restart_item = MenuItem::with_id(app, "force-restart-kernel", "重启内核（会中断正在运行的任务）", true, None::<&str>)?;
-            // 【A6-6c 语义修正】原「重启壳（不影响内核）」是假承诺：
-            // 壳退出 → Job 句柄关闭 → KILL_ON_JOB_CLOSE 生效 → sidecar 与内核连带被杀。
+            // 【A6-6c 语义修正】原「重启程序（不影响内核）」是假承诺：
+            // 程序退出 → Job 句柄关闭 → KILL_ON_JOB_CLOSE 生效 → sidecar 与内核连带被杀。
             // 实测代码链：ensure_kill_on_job_close() + assign_to_job(sidecar_pid)。
-            // 所以老实改名，不假装能做到「只重启壳」。
+            // 所以老实改名，不假装能做到「只重启程序」。
             let restart_shell_item = MenuItem::with_id(app, "restart-shell", "全部重启（连同内核，会话会中断）", true, None::<&str>)?;
             let debugger_open = MenuItem::with_id(app, "debugger-open", "打开调试后台", true, None::<&str>)?;
             let debugger_close = MenuItem::with_id(app, "debugger-close", "关闭调试后台", true, None::<&str>)?;
@@ -1545,8 +1545,8 @@ fn main() {
                             });
                         }
                         "restart-shell" => {
-                            // 【A6-6c】语义修正：这不只是重启壳。
-                            // 壳退出 → Job 句柄关闭 → KILL_ON_JOB_CLOSE → sidecar 与内核一起死。
+                            // 【A6-6c】语义修正：这不只是重启程序。
+                            // 程序退出 → Job 句柄关闭 → KILL_ON_JOB_CLOSE → sidecar 与内核一起死。
                             // 所以：① 文案改说实话 ② 上三级确认（输 ALL），避免误触丢任务。
                             let unfinished = shell_state_paths()
                                 .ok()
@@ -1601,10 +1601,10 @@ fn main() {
                                         c.creation_flags(0x0800_0000);
                                         match c.spawn() {
                                             Ok(child) => {
-                                                // 纳入 Job：壳亡则它自动被杀
+                                                // 纳入 Job：程序亡则它自动被杀
                                                 debugger::log_line(&format!("[shell] 拉起调试进程 pid={}", child.id()));
                                                 if !debugger::assign_to_job(child.id()) {
-                                                    debugger::log_line("[shell] 警告：调试进程未纳入 Job Object（壳退出后它不会自动关闭）");
+                                                    debugger::log_line("[shell] 警告：调试进程未纳入 Job Object（程序退出后它不会自动关闭）");
                                                 }
                                             }
                                             Err(e) => show_message_box("打开调试后台失败", &format!("无法启动：{}", e)),
@@ -1626,10 +1626,10 @@ fn main() {
                             }
 
                             // 【语义定义 2026-11-16】
-                            //   托盘「退出」  = 彻底停止（壳 + sidecar + 内核全停）
-                            //   窗口 × / —    = 只收界面（浏览器原生行为，壳不干预）
+                            //   托盘「退出」  = 彻底停止（程序 + sidecar + 内核全停）
+                            //   窗口 × / —    = 只收界面（浏览器原生行为，程序不干预）
                             //
-                            // 【修正】此前只 exit(0) 杀壳，sidecar 与内核变成孤儿继续跑
+                            // 【修正】此前只 exit(0) 杀程序，sidecar 与内核变成孤儿继续跑
                             // （用户实测：托盘图标没了、3080 仍在监听、插件开关还能用）。
                             // 现改为先杀 sidecar 进程树（taskkill /T 会连带其子进程内核）。
                             if let Some(pid) = *sidecar_pid_for_quit.lock().unwrap() {
@@ -1679,7 +1679,7 @@ fn main() {
             }
 
             // 【A13-C】启动时静默清理一次 runtime/ 过期垃圾（截图/临时脚本 >7 天、
-            // 备份存档 >30 天；锁/日志/壳状态按白名单永不删）。独立线程，不阻塞托盘与内核。
+            // 备份存档 >30 天；锁/日志/运行状态按白名单永不删）。独立线程，不阻塞托盘与内核。
             std::thread::spawn(|| {
                 crate::ops_maint::auto_clean_once();
             });
@@ -1696,7 +1696,7 @@ fn main() {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());  // 日志也要接住，否则 sidecar 写 stderr 会阻塞
             // 路径解析全部下放给 sidecar 与内核：环境变量 → 便携目录 → 明确报错。
-            // 壳不再注入任何路径，避免把本机布局硬编码进开源代码。
+            // 程序不再注入任何路径，避免把本机布局硬编码进开源代码。
             // 【同步预热 · 提速关键】实测：浏览器已在运行时开 DSH 窗口比冷启动快 2-3 倍。
             // 旧流程是串行：等内核就绪(约 7s) → 才启动浏览器(再冷启动 3s)。
             // 现在并行：sidecar 起内核的同时，用 --no-startup-window 静默拉起浏览器内核
@@ -1717,11 +1717,11 @@ fn main() {
             }
 
             // Job Object 必须**先建后 spawn**：只有先有 Job 句柄，才能把刚拉起的 sidecar 立刻纳入。
-            // 早先写在 spawn 之后 → sidecar 从未入 Job → 壳被强杀时内核成孤儿（实测 3080 仍在监听）。
-            // 结果写文件日志：壳是 GUI 进程，stderr 无人接收，不能静默失败。
+            // 早先写在 spawn 之后 → sidecar 从未入 Job → 程序被强杀时内核成孤儿（实测 3080 仍在监听）。
+            // 结果写文件日志：程序是 GUI 进程，stderr 无人接收，不能静默失败。
             let job_ok = debugger::ensure_kill_on_close_job();
             if !job_ok {
-                debugger::log_line("[shell] 警告：Job Object 创建失败，子进程不会随壳退出");
+                debugger::log_line("[shell] 警告：Job Object 创建失败，子进程不会随程序退出");
             }
 
             // node.exe 是控制台子系统程序：GUI 父进程派生不加 CREATE_NO_WINDOW 会弹黑窗（0x08000000）
@@ -1731,7 +1731,7 @@ fn main() {
             let sidecar_pid = child.id();
             *state_for_setup.sidecar_pid.lock().unwrap() = Some(sidecar_pid);
 
-            // 把 sidecar 纳入 Job：壳亡 → Job 句柄关闭 → sidecar 与它派生的内核一起被系统杀掉。
+            // 把 sidecar 纳入 Job：程序亡 → Job 句柄关闭 → sidecar 与它派生的内核一起被系统杀掉。
             // 这是"主程序被强杀也不留孤儿"的唯一可靠机制（轮询父进程 PID 不可靠，PID 会被复用）。
             if job_ok && !debugger::assign_to_job(sidecar_pid) {
                 debugger::log_line(&format!("[shell] 警告：sidecar pid={} 未能纳入 Job Object", sidecar_pid));
@@ -1777,7 +1777,7 @@ fn main() {
 
             // ②【形态 A】不再创建 WebView2 窗口：改为等内核就绪后用 Tabbit --app= 打开
             //    省掉整个 msedgewebview2 进程组（实测约 557MB）。
-            //    窗口关闭 ≠ 壳退出：壳作为托盘守护进程常驻，点托盘可再次唤起。
+            //    窗口关闭 ≠ 程序退出：程序作为托盘守护进程常驻，点托盘可再次唤起。
             // 形态 A 不创建内嵌窗口，故无需 WebviewWindow 句柄
 
             // 【启动提速】上次异常退出的提示移到后台线程：
@@ -1871,7 +1871,7 @@ fn main() {
                     let err_msg: Option<String> = err_ref.lock().ok().and_then(|g| g.clone());
                     if let Some(msg) = err_msg {
                         // 【内核缺失分支】检测不到内核时问要不要装，
-                        // 点是→自动装；点否→结束进程（不留空壳挂在托盘里）。
+                        // 点是→自动装；点否→结束进程（不留空进程挂在托盘里）。
                         if msg.contains("未发现可用的 DSH 内核") {
                             if !offer_install_kernel_when_missing() {
                                 std::process::exit(1);
@@ -1926,7 +1926,7 @@ fn main() {
             Ok(())
         })
         // 【形态 A】不再有内嵌窗口，故无 window_event 处理。
-        // 关 DSH 窗口 = 关 Tabbit 那个窗口，壳进程与内核继续存活 → 点托盘可重新唤起。
+        // 关 DSH 窗口 = 关 Tabbit 那个窗口，程序进程与内核继续存活 → 点托盘可重新唤起。
         .run(tauri::generate_context!())
         .expect("error while running DSH-Local-Shell");
 }

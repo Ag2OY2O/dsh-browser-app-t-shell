@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * prune-empty-sessions.js — 清理壳自己 data/ 下的空壳会话
+ * prune-empty-sessions.js — 清理程序自己 data/ 下的空会话
  *
  * 【为什么存在】
  *   点「新建会话」后内核立刻建目录、写几条初始化事件。若没说话就切走，
@@ -8,19 +8,19 @@
  *
  * 【借鉴】
  *   逻辑移植自本机计划任务 prune-empty-sessions.mjs（DSH 全局版）。
- *   壳版差异：
+ *   本程序与 DSH 官方版的差异：
  *     1. 路径指向 <项目>/data，不碰 ~/.dsh；
- *     2. **只干跑**：本脚本永不删除，删除由壳在用户二级确认后执行；
+ *     2. **只干跑**：本脚本永不删除，删除由程序在用户二级确认后执行；
  *     3. 单次调用只处理一个阶段，避免"边算边删"的半途状态。
  *
- * 【空壳双判据】
+ * 【空会话双判据】
  *   A. 有日志但零对话 —— 解包后没有 user/message、assistant/message、request/header，
  *      只有 session / permission-preset / sandbox-mode 这类初始化事件；
  *   B. 空目录 —— 有会话目录但连 session.v4.jsonl.zstd 都没有。
  *      只判 A 会漏掉 B（旧版就漏过，导致永远清不掉）。
  *
  * 【安全约束（照搬）】
- *   1. 只删空壳，有对话的一律不碰；
+ *   1. 只删空会话，有对话的一律不碰；
  *   2. 保留最近 GRACE_DAYS 天（默认 7）；
  *   3. 删除前必须从 workspace.json 摘除登记，且摘除后过三关自检；
  *   4. 写回用原子写（tmp + rename）；
@@ -30,7 +30,7 @@
  *   node tools/prune-empty-sessions.js            干跑并输出 JSON 计划
  *   node tools/prune-empty-sessions.js --days 3   改宽限天数
  *   node tools/prune-empty-sessions.js --apply --ids a,b,c
- *        执行删除。--ids 必须由调用方显式给出（壳在用户确认后传入），
+ *        执行删除。--ids 必须由调用方显式给出（程序在用户确认后传入），
  *        防止「算出来的」和「要删的」不是同一批。
  */
 "use strict";
@@ -168,7 +168,7 @@ function main() {
   }
   const targets = shells.filter(s => ONLY_IDS.has(s.id));
   if (targets.length === 0) {
-    out({ ok: false, error: "指定的 id 中没有一个是当前可删的空壳（可能已过期或已处理）" });
+    out({ ok: false, error: "指定的 id 中没有一个是当前可删的空会话（可能已过期或已处理）" });
     return 2;
   }
 

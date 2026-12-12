@@ -15,7 +15,7 @@
 //!
 //! 【谁读】
 //!   - update.exe：判断是否需要更新、要替换哪些文件
-//!   - 主壳：校验 Node 版本（已有 check_node_version_for_kernel 走内核 package.json，
+//!   - 主程序：校验 Node 版本（已有 check_node_version_for_kernel 走内核 package.json，
 //!     这里提供的是「上次装的是哪个内核」的记录）
 
 use std::path::{Path, PathBuf};

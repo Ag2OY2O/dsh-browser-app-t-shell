@@ -151,7 +151,7 @@ pub fn run() -> i32 {
 }
 
 /// 在 kernels 目录下找一个合法内核（有 package.json 且是个目录）。
-/// 只看存在性，不判版本——版本由壳启动时的 check_node_version_for_kernel 负责。
+/// 只看存在性，不判版本——版本由程序启动时的 check_node_version_for_kernel 负责。
 fn find_installed_kernel(kernels_root: &std::path::Path) -> Option<PathBuf> {
     let rd = std::fs::read_dir(kernels_root).ok()?;
     let mut found: Vec<PathBuf> = rd

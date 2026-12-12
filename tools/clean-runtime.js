@@ -3,7 +3,7 @@
  * clean-runtime.js — 清理 runtime/ 下的运行时垃圾
  *
  * 【为什么存在】
- *   runtime/ 是壳的状态目录，调试截图、一次性排查脚本、测试目录、备份存档
+ *   runtime/ 是程序的状态目录，调试截图、一次性排查脚本、测试目录、备份存档
  *   全往这里堆。2026-11-25 实测 1.9 MB / 33 个 png / 3 个 ps1 / 2 个测试目录。
  *   没有任何机制清理。
  *
@@ -18,7 +18,7 @@
  * 【用法】
  *   node tools/clean-runtime.js           干跑，只报告
  *   node tools/clean-runtime.js --apply   真删
- *   node tools/clean-runtime.js --json    输出机器可读结果（供壳解析）
+ *   node tools/clean-runtime.js --json    输出机器可读结果（供程序解析）
  */
 "use strict";
 const fs = require("node:fs");
@@ -40,8 +40,8 @@ const RULES = [
 // ── 白名单：命中即永不删除（无论多老）──────────────────
 const PROTECT_PATTERNS = [
   /\.lock$/i,        // 四把锁
-  /\.log$/i,         // 日志由壳自己的 2MB 截断机制管，不按年龄删
-  /^shell-state/i,   // 壳状态
+  /\.log$/i,         // 日志由程序自己的 2MB 截断机制管，不按年龄删
+  /^shell-state/i,   // 运行状态
   /^window-handle/i  // 窗口句柄缓存
 ];
 const PROTECT_EXACT = new Set([

@@ -1,13 +1,13 @@
 ; DSH Browser App Shell — NSIS 安装钩子
 ;
 ; 【为什么存在】
-;   安装完成后要检查环境（装 Node、下内核），这由主壳的 --first-run 模式做。
-;   主壳已有「读内核 engines / 检查 Node」能力，不必另写 install.exe。
+;   安装完成后要检查环境（装 Node、下内核），这由主程序的 --first-run 模式做。
+;   主程序已有「读内核 engines / 检查 Node」能力，不必另写 install.exe。
 ;
 ; 【为什么用 Exec 而不是 ExecWait】
 ;   首次运行要下载内核（1.3GB），可能十几分钟。
 ;   ExecWait 会让安装程序卡在那里，用户以为死了。
-;   Exec 立即返回，安装程序正常结束，主壳在后台继续。
+;   Exec 立即返回，安装程序正常结束，主程序在后台继续。
 
 !macro NSIS_HOOK_POSTINSTALL
   ; 安装完成后调起首次运行引导

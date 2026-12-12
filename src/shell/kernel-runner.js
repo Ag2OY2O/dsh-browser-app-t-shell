@@ -4,7 +4,7 @@
  *
  * 五道墙之第 1 道（进程墙）：对内核的全部认知 = bin.js 路径 + DSH_HOME + profile 名。
  * 五道墙之第 2 道（HTTP 墙）：探活只看 GET / 状态码 200，不解析响应体。
- * 五道墙之第 5 道（生命周期墙）：壳死内核活；壳重启复连不重复拉起。
+ * 五道墙之第 5 道（生命周期墙）：程序死内核活；程序重启复连不重复拉起。
  *
  * 另两道墙不在本文件：
  *   第 3 道（配置墙）在 sidecar.js —— 只把内核路径传给下一个人，不读它的配置文件。
@@ -21,7 +21,7 @@ const path = require("node:path");
  * @param {string} opts.kernelDir   内核目录（含 node_modules/@deepseek-ai/dsh）
  * @param {string} opts.dshHome     数据根（DSH_HOME）
  * @param {string} opts.profile     profile 名（默认 web）
- * @param {number} [opts.port]      期望端口（内核有 stable-port 机制，冲突自移；壳以探活结果为准）
+ * @param {number} [opts.port]      期望端口（内核有 stable-port 机制，冲突自移；程序以探活结果为准）
  * @param {(m: string) => void} [opts.log]
  * @returns {{ proc: import("node:child_process").ChildProcess, stop: () => Promise<void>, httpUrl: string }}
  */
@@ -53,8 +53,8 @@ function spawnKernel({ kernelDir, dshHome, profile = "web", port, log = () => {}
   // 前置条件已核对：data/profiles 里没有显式配 agentsHome（若有，configured 优先级更高会盖掉本变量）。
   env.DSH_AGENTS_HOME = path.join(dshHome, "agents");
   log(`[kernel-runner] spawn: node ${args.join(" ")} (DSH_HOME=${dshHome}, DSH_AGENTS_HOME=${env.DSH_AGENTS_HOME})`);
-  // detached=false：跟 sidecar 同生命周期；shell 端用进程组管理做「壳死内核活」——
-  // Windows 下由壳（Tauri）负责 taskkill /T，sidecar 崩了内核由 OS 孤儿化继续跑（复连逻辑见 ensureKernel）
+  // detached=false：跟 sidecar 同生命周期；shell 端用进程组管理做「程序死内核活」——
+  // Windows 下由程序（Tauri）负责 taskkill /T，sidecar 崩了内核由 OS 孤儿化继续跑（复连逻辑见 ensureKernel）
   const onServerDiedRef = { fn: onServerDied };
   const proc = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   // 【修复】内核真实 URL 从 stdout 抓（stable-port+token 机制：内核自选端口并印出带 token 的完整 URL）
@@ -82,7 +82,7 @@ function spawnKernel({ kernelDir, dshHome, profile = "web", port, log = () => {}
 function probeHttp(url, timeoutMs = 2000) {
   return new Promise(resolve => {
     const req = http.get(url, { timeout: timeoutMs }, res => {
-      res.resume(); // 丢弃 body——壳不解析内核响应
+      res.resume(); // 丢弃 body——程序不解析内核响应
       resolve(res.statusCode !== undefined && res.statusCode < 500);
     });
     req.on("timeout", () => { req.destroy(); resolve(false); });
@@ -114,7 +114,7 @@ async function waitForReady(url, { timeoutMs = 60000, intervalMs = 500, log = ()
  * 原子探测端口是否可绑：真正 bind 一次再立刻释放。
  *
  * 为什么不能用"先 probeHttp 再看是否有人监听"：那是两步操作，中间有窗口期，
- * 两个壳可能同时判定端口空闲，然后都去 spawn → 撞端口。
+ * 两个程序实例可能同时判定端口空闲，然后都去 spawn → 撞端口。
  * bind 是内核级原子的：能绑上就说明这一刻确实没人占。
  *
  * 注意：bind 成功后立即 close，把端口让给内核自己去绑。
@@ -160,7 +160,7 @@ async function pickPort(preferred = 3080, maxTries = 11, log = () => {}) {
  *（升级时新旧可以共存，方便灰度/回滚）。
  *
  * 为什么需要它：
- *   · 只有端口探测是不够的——探测和 spawn 之间存在时间窗口，两个壳可能同时判定 3080 空闲；
+ *   · 只有端口探测是不够的——探测和 spawn 之间存在时间窗口，两个程序实例可能同时判定 3080 空闲；
  *   · 换端口策略（3081/3082）又让"端口独占"不再等价于"内核独占"，两台不同端口的内核会共用同一个 DSH_HOME，
  *     同时读写 sessions 目录有撕裂风险（Hermes 五次事故的同类问题）。
  *
@@ -325,10 +325,10 @@ async function ensureKernel({ kernelDir, dshHome, profile, port, candidatePorts 
       // 设计取舍（重要）：
       //   曾经这里是 throw —— 一旦端口上跑的内核版本与期望不符就直接报错。
       //   但那会让"其实完全能用的旧内核"变成不可用：用户磁盘上装了 rc.5、
-      //   端口上跑着能正常工作的 rc.3，启动壳就直接失败，等于为了版本洁癖牺牲可用性。
+      //   端口上跑着能正常工作的 rc.3，启动程序就直接失败，等于为了版本洁癖牺牲可用性。
       //
       //   现在的做法：照常复连（保证能用），但把不一致**显式报出来**，
-      //   同时写进 runtime/kernel-version-mismatch.json 供壳弹提示。
+      //   同时写进 runtime/kernel-version-mismatch.json 供程序弹提示。
       //   这既满足"不能静默失败"，也不把版本不一致升级成服务中断。
       const expectVer = path.basename(kernelDir || "");
       const actualVer = detectKernelVersionOnPort(p);
@@ -336,13 +336,13 @@ async function ensureKernel({ kernelDir, dshHome, profile, port, candidatePorts 
       if (mismatch) {
         log(`[kernel-runner] ⚠️ 版本不一致：端口 ${p} 跑的是 ${actualVer}，期望 ${expectVer}。` +
             `仍复用（保证可用），但请注意当前不是期望的版本。`);
-        // 落盘供壳读取并提示用户（壳是 GUI 进程，读不到 stderr）
+        // 落盘供程序读取并提示用户（程序是 GUI 进程，读不到 stderr）
         if (persistPath) {
           try {
             const p2 = path.join(path.dirname(persistPath), "kernel-version-mismatch.json");
             // 用 ASCII 写 hint：Windows 下 Node 写 UTF-8 中文时，若读取方用系统默认编码
             // （GBK）打开就是乱码。结构化字段用英文键 + 版本号，提示语用英文，
-            // 中文提示交给壳在弹窗里用 Rust 侧拼，避免跨进程编码问题。
+            // 中文提示交给程序在弹窗里用 Rust 侧拼，避免跨进程编码问题。
             fs.writeFileSync(p2, JSON.stringify({
               at: new Date().toISOString(), port: p, running: actualVer, expected: expectVer,
             }, null, 2), "utf-8");
@@ -361,7 +361,7 @@ async function ensureKernel({ kernelDir, dshHome, profile, port, candidatePorts 
           }
         } catch {}
       }
-      // 【修复】复连分支也写持久化（否则壳轮询拿到的永远是旧文件）
+      // 【修复】复连分支也写持久化（否则程序轮询拿到的永远是旧文件）
       if (persistPath) {
         try {
           fs.mkdirSync(path.dirname(persistPath), { recursive: true });
@@ -376,7 +376,7 @@ async function ensureKernel({ kernelDir, dshHome, profile, port, candidatePorts 
   // 曾经这里有一段"僵尸清理"：扫 netstat 找到占用端口的 PID 就 taskkill /F。
   // 那个实现只看"端口被谁占"，不看"那是不是我们的内核"——
   // 用户的开发服务器、数据库、任何占着 3080 的程序都会被强杀。
-  // 实测复现：人为起一个占 3080 的 python 进程，启动壳后它被无差别杀掉。
+  // 实测复现：人为起一个占 3080 的 python 进程，启动程序后它被无差别杀掉。
   //
   // 现在改为 pickPort 逐次 +1 找可用端口（3080 → 3081 → 3082）。
   // 代价：换端口 = 不同 origin = 浏览器 cookie 不共享，可能需要重新登录 DSH。
@@ -384,7 +384,7 @@ async function ensureKernel({ kernelDir, dshHome, profile, port, candidatePorts 
   const picked = await pickPort(port, 11, log);
   const usePort = picked.port;
   const httpUrlFinal = `http://127.0.0.1:${usePort}`;
-  // 内核单实例原子锁：必须在 spawn **之前**拿锁，否则两个壳会同时拉起同版本内核
+  // 内核单实例原子锁：必须在 spawn **之前**拿锁，否则两个程序实例会同时拉起同版本内核
   // 共用同一个 DSH_HOME 写 sessions 目录（数据撕裂风险）。
   const projectRootForLock = persistPath
     ? path.dirname(path.dirname(persistPath))
@@ -434,7 +434,7 @@ async function ensureKernel({ kernelDir, dshHome, profile, port, candidatePorts 
     throw new Error(`内核 ${elapsedMs}ms 内未就绪: ${finalUrl}`);
   }
   log(`[kernel-runner] 内核就绪 ${finalUrl}（${elapsedMs}ms）`);
-  // 【修复】把带 token 的 URL 持久化（跨进程传给复连侧/壳）
+  // 【修复】把带 token 的 URL 持久化（跨进程传给复连侧/程序）
   if (persistPath) {
     try {
       fs.mkdirSync(path.dirname(persistPath), { recursive: true });

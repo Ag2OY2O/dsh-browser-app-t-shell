@@ -3,14 +3,14 @@
 //! 【职责】三组不涉及窗口的运维动作：
 //!   · 管理 dsh 命令（install / remove / status，调 vendor/command-manager.js）
 //!   · 清理 runtime/ 过期垃圾（截图、临时脚本、备份存档）
-//!   · 清理空壳会话（手动挡，不自动跑）
+//!   · 清理空会话（手动挡，不自动跑）
 //!
 //! 【为什么拆出来】这些全是通过 `node ` 跑外部脚本，
 //! 与 Win32 窗口/控件操作毫无关系，留在 debugger 里只是历史包袱。
 //! 它们共用的只有 `log_line` 和 `project_root` 两个工具函数。
 //!
 //! 【安全边界】清理操作一律先 dry-run 列出清单，
-//! 锁文件 / 日志 / 壳状态按白名单永不删（见 run_clean_runtime 内的白名单）。
+//! 锁文件 / 日志 / 运行状态按白名单永不删（见 run_clean_runtime 内的白名单）。
 
 
 use crate::debugger::{log_line, project_root};
@@ -150,7 +150,7 @@ pub fn run_manager_op(op: &str) -> Result<String, String> {
 
 /// 【A13】运行 tools/clean-runtime.js，返回 (项数, 可读报告)。
 /// apply=false 只干跑列清单；apply=true 真删。
-/// 逻辑全在脚本里（白名单 > 规则 + 只删明确匹配的四类），壳只负责调用与呈现。
+/// 逻辑全在脚本里（白名单 > 规则 + 只删明确匹配的四类），程序只负责调用与呈现。
 pub fn run_clean_runtime(apply: bool) -> Result<(usize, String), String> {
     use std::process::Command;
 
@@ -233,7 +233,7 @@ pub fn run_clean_runtime(apply: bool) -> Result<(usize, String), String> {
     Ok((if apply { deleted } else { count }, format!("{}{}", head, report)))
 }
 
-/// 【A13-C】壳启动时静默清理一次 runtime/ 过期垃圾。
+/// 【A13-C】程序启动时静默清理一次 runtime/ 过期垃圾。
 /// 规则全在 tools/clean-runtime.js（白名单 > 规则）。
 /// 失败只留痕、绝不影响启动——清理是附赠，不是启动前置条件。
 pub fn auto_clean_once() {
@@ -247,8 +247,8 @@ pub fn auto_clean_once() {
 }
 
 /// 【A12】调用 tools/prune-empty-sessions.js。
-/// dry=true 只干跑列清单；dry=false 时 ids 必须非空（壳在用户确认后传入）。
-/// 逻辑全在脚本里（双判据 + 五条安全约束），壳只负责调用与呈现。
+/// dry=true 只干跑列清单；dry=false 时 ids 必须非空（程序在用户确认后传入）。
+/// 逻辑全在脚本里（双判据 + 五条安全约束），程序只负责调用与呈现。
 pub fn run_prune_sessions(dry: bool, ids: &[String]) -> Result<serde_json::Value, String> {
     use std::process::Command;
 
