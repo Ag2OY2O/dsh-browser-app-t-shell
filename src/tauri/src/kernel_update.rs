@@ -306,7 +306,36 @@ pub fn looks_like_kernel_dir(p: &std::path::Path) -> bool {
         || p.join("node_modules/@deepseek-ai/dsh/package.json").is_file()
 }
 
+/// 内核安装的进程级互斥锁。
+///
+/// 【为什么必须在这里而不是调用方】安装入口有 4 个（启动自动检查 / 托盘 /
+/// 调试后台 / 首次运行引导），每个都自己判重是防不住的——漏一个就失效。
+/// 把锁放在 install_kernel_version 内部，所有调用点自动受保护。
+///
+/// 【为什么不能用文件系统判断（我原来的做法是错的）】
+/// 临时目录名是 .installing-<ver>-<pid>，同进程内两个并发安装**pid 相同**，
+/// 于是它们指向完全一样的临时目录；而 install_kernel_version 里有
+/// 「if tmp.exists() { remove_dir_all(&tmp) }」——第二个安装会直接把
+/// 第一个正在下载的目录删掉。所以那种"检查有没有 .installing-*"的做法
+/// 不但没用，还给人虚假的安全感。必须用真正的进程内互斥。
+static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn install_kernel_version(version: &str) -> Result<String, String> {
+    // 拿锁：已有安装在进行时立即返回明确错误，不排队（排队会让用户以为卡住）。
+    let _guard = match INSTALL_LOCK.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err(
+                concat!(
+                    "已有内核安装正在进行，请等它完成后重试。\n\n",
+                    "（同时只能有一个安装任务，避免两个进程互相覆盖临时目录）"
+                )
+                .to_string(),
+            );
+        }
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+    };
+
     // 1) 决定 kernels 容器目录
     //
     // 【修 bug】原来靠「目录名是否 contains(version)」判断环境变量指向的是容器还是版本目录。

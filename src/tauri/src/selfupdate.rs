@@ -143,7 +143,6 @@ fn launch_updater_and_exit() {
 /// auto 为 true 表示自动触发（启动时）：没有新版本时安静，不打扰。
 /// auto 为 false 表示用户主动点按钮：无论如何都要给他反馈。
 pub fn check_and_prompt(auto: bool) {
-
     let cur = crate::manifest::Manifest::load();
     let cur_tag = cur.release_tag.clone();
 
