@@ -1164,7 +1164,9 @@ pub fn auto_check_kernel_update() {
         return;
     }
 
-    let (title, msg, target) = check_kernel_update_structured();
+    // title 在这条路径用不上：自动检查没有新版本时完全安静，
+    // 不弹「检查结果」框，所以不需要它。
+    let (_title, msg, target) = check_kernel_update_structured();
 
     let Some(target) = target else {
         // 没有新版本 / 查询失败：安静。但记一行日志，便于排查。
@@ -1186,16 +1188,49 @@ pub fn auto_check_kernel_update() {
         target
     );
     if ask_confirm("发现内核新版本", &ask) {
-        show_message_box(
-            "安装内核更新",
-            "开始安装，完成后会弹窗告知结果。\n请勿关闭这个提示。",
-        );
+        // 【审核修复 1】原来这里先弹一个"请勿关闭这个提示"的框，但 MessageBox
+        // 点确定就消失了，npm 是在之后才跑的——文案与实际完全不符。
+        // 改为不弹那个框，直接安装；装完/失败各弹一个结果框。
+        //
+        // 【审核修复 2】防止并发安装：若 kernels 目录下已有 .installing-* 临时目录，
+        // 说明另一个安装正在进行（托盘/后台同时点的情形），此时不要重复装进同一个目录。
+        if has_installing_in_progress() {
+            show_message_box(
+                "安装进行中",
+                "检测到已有内核安装正在进行，本次跳过。\n\n等它完成后再试，或到托盘菜单手动检查。",
+            );
+            debugger::log_line("[kernel-auto-check] 检测到并发安装，跳过");
+            return;
+        }
         match install_kernel_version(&target) {
             Ok(ok) => show_message_box("安装完成", &ok),
             Err(e) => show_message_box("安装失败", &e),
         }
     } else {
         debugger::log_line("[kernel-auto-check] 用户选择稍后再装");
+    }
+}
+
+/// kernels 目录下是否存在未完成的安装临时目录（.installing-*）。
+///
+/// 用于避免两次安装同时写同一个 kernels 根：
+/// install_kernel_version 会先建 .installing-<ver>-<pid>，正常结束会删掉，
+/// 所以「存在 .installing-*」≈「有安装正在进行（或上次崩溃残留）」。
+fn has_installing_in_progress() -> bool {
+    let Ok((kernel_dir, _)) = shell_state_paths() else { return false };
+    // 安装目标是 <程序目录>/kernels；若环境变量指向别处则用其父目录
+    let root = std::path::Path::new(&kernel_dir)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| debugger::project_root().join("kernels"));
+    let root = if root.join("kernels").is_dir() { root.join("kernels") } else { root };
+    match std::fs::read_dir(&root) {
+        Ok(rd) => rd.filter_map(|e| e.ok()).any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".installing-")
+        }),
+        Err(_) => false,
     }
 }
 
