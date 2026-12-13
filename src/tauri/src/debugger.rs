@@ -1167,7 +1167,17 @@ pub fn spawn_sidecar_until_ready(force_restart: bool) -> Result<(String, String,
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+        // 【修复 2026-12-13】加 CREATE_BREAKAWAY_FROM_JOB（0x0100_0000）。
+        //
+        // 背景：主程序用 Job Object（KILL_ON_JOB_CLOSE）管着启动时那个 sidecar。
+        // 这里的 spawn 是「重连/重启内核」临时拉起的**另一个** sidecar，
+        // 如果它继承了主程序所在的 Job，那么：
+        //   · 主程序一退出，这个 sidecar 会被连带杀掉（KILL_ON_JOB_CLOSE）
+        //   · 反过来，这个 sidecar 想 stopKernelOnPort 时也可能受 Job 约束
+        // 加 BREAKAWAY 让它彻底脱离 Job，生命周期只由它自己决定。
+        //
+        // 注意：若父进程没有 Job，这个标志会被忽略，不影响正常启动。
+        cmd.creation_flags(0x0800_0000 | 0x0100_0000);
     }
 
     let mut child = cmd.spawn().map_err(|e| {

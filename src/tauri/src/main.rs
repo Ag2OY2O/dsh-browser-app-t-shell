@@ -43,33 +43,6 @@ struct KernelState {
     sidecar_error: Arc<Mutex<Option<String>>>,
 }
 
-/// 生成临时 bat 供「管理 dsh 命令」使用，返回路径。
-/// 不用 cmd /k "长命令"：Windows 下嵌套引号会被吃掉，
-/// 实测报 Cannot find module '...bin.js"' 这类引号混入路径的错误。
-/// bat 里只需给路径加引号，无需层层转义。必须 CRLF（LF 在 cmd 下解析异常）。
-fn write_command_bat(dsh_home: &str, bin: &str) -> Result<String, String> {
-    let dir = std::env::temp_dir().join("dsh-local-shell");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建临时目录：{}", e))?;
-    let path = dir.join("dsh-command.bat");
-
-    let body = format!(
-        "@echo off\r\n\
-         chcp 65001 >nul\r\n\
-         title 管理 dsh 命令\r\n\
-         set \"DSH_HOME={}\"\r\n\
-         echo DSH_HOME=%DSH_HOME%\r\n\
-         echo.\r\n\
-         node \"{}\" --help\r\n\
-         echo.\r\n\
-         echo [命令已结束，窗口保持打开]\r\n\
-         cmd /k\r\n",
-        dsh_home, bin
-    );
-
-    std::fs::write(&path, body).map_err(|e| format!("无法写入 bat：{}", e))?;
-    Ok(path.display().to_string())
-}
-
 /// 从 sidecar 写入的 runtime/shell-state.json 读 (kernelDir, dshHome)。
 /// 这两个值是 sidecar 实测得到的真实路径，比环境变量可靠
 /// ——实测 DSH_LOCAL_SHELL_KERNEL / DSH_LOCAL_SHELL_DATA_ROOT 在本机均为空。
@@ -1399,42 +1372,47 @@ fn main() {
                             });
                         }
                         "dsh-command" => {
-                            // 【修正】旧实现读 DSH_LOCAL_SHELL_KERNEL / DSH_LOCAL_SHELL_DATA_ROOT，
-                            // 实测这两个变量在本机均为空，会开出路径错误的终端。
-                            // 改读 sidecar 写入的 runtime/shell-state.json（kernelDir / dshHome 均有真实值）。
+                            // 【A6-8d 修复 2026-12-13】托盘按钮原来绑的是**旧实现**：
+                            // 写一个 bat 然后跑 `node bin.js --help` 开终端——那不是「管理命令」，
+                            // 只是把 help 打出来。用户 2026-11-22 选方案 A 重做过：
+                            // 搬官方 command-manager.js + 自绘 Win32 弹窗（安装/修复/移除）。
+                            // 那套代码（dshcmd.rs + vendor/command-manager.js + ops_maint 的两个函数）
+                            // 都还在，只是按钮没接上去。现在接上。
                             #[cfg(windows)]
                             {
-                                match shell_state_paths() {
-                                    Ok((kernel_dir, dsh_home)) => {
-                                        let bin = format!(
-                                            "{}/node_modules/@deepseek-ai/dsh/lib/bin.js",
-                                            kernel_dir
-                                        );
-                                        if !std::path::Path::new(&bin).exists() {
+                                std::thread::spawn(move || {
+                                    // 1) 调官方脚本 inspect 拿当前状态
+                                    let st = match ops_maint::inspect_dsh_command() {
+                                        Ok(v) => v,
+                                        Err(e) => {
                                             show_message_box(
                                                 "管理 dsh 命令",
-                                                &format!("找不到内核入口：\n{}\n\n请先启动一次程序或重装内核。", bin),
+                                                &format!(
+                                                    "读取当前命令状态失败：\n{}\n\n可能原因：Node.js 不在 PATH，或 vendor/command-manager.js 缺失。",
+                                                    e
+                                                ),
                                             );
-                                        } else {
-                                            // 【修正2】不要在 cmd /k 后拼 inner 字符串：
-                                            // 嵌套引号会被 cmd 当字面量，node 收到的是拼错的路径
-                                            // （实测报 Cannot find module，引号被嵌套吃掉）。
-                                            // 改为写临时 bat（CRLF 换行），再 start 该 bat，彻底绕开引号地狱。
-                                            match write_command_bat(&dsh_home, &bin) {
-                                                Ok(bat) => {
-                                                    let _ = std::process::Command::new("cmd")
-                                                        .args(["/c", "start", "", &bat])
-                                                        .spawn();
-                                                }
-                                                Err(e) => show_message_box("管理 dsh 命令", &e),
-                                            }
+                                            return;
+                                        }
+                                    };
+                                    // 2) 自绘弹窗：显示路径 + 三个按钮
+                                    let chosen = unsafe { dshcmd::show(std::ptr::null_mut(), st) };
+                                    // 3) 按用户选择执行（Install 同时承担「修复」，与枚举定义一致）
+                                    let op = match chosen {
+                                        dshcmd::Chosen::Install => Some("install"),
+                                        dshcmd::Chosen::Remove => Some("remove"),
+                                        _ => None,
+                                    };
+                                    if let Some(op) = op {
+                                        match ops_maint::run_manager_op(op) {
+                                            Ok(msg) => show_message_box("管理 dsh 命令", &msg),
+                                            Err(e) => show_message_box("管理 dsh 命令失败", &e),
                                         }
                                     }
-                                    Err(e) => show_message_box("管理 dsh 命令", &e),
-                                }
+                                });
                             }
                         }
-                        "check-workspaces" => {
+                                                "check-workspaces" => {
                             // A5-4：手动复查。与启动时的自动检查走同一套逻辑：
                             // 全部正常 → 只弹一句「都正常」+ 写日志；有缺失 → 列清单让用户处理。
                             std::thread::spawn(move || {
