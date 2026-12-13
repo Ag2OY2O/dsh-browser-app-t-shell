@@ -51,7 +51,31 @@ function spawnKernel({ kernelDir, dshHome, profile = "web", port, log = () => {}
   // 所以不跟内核数据根走）。代价是本机 ~/.agents 会被扫到——那不在项目目录内，便携性失效。
   // 解法就是在启动时显式覆盖：数据根跟着 DSH_HOME 走，不再碰用户家目录。
   // 前置条件已核对：data/profiles 里没有显式配 agentsHome（若有，configured 优先级更高会盖掉本变量）。
-  env.DSH_AGENTS_HOME = path.join(dshHome, "agents");
+  //
+  // 【C8 留活口】允许用户自己指定这个根，而不是把便携写死：
+  //   DSH_LOCAL_SHELL_AGENTS_HOME=<路径>
+  // 想跟本机其他 Agent 共用 ~/.agents（共享 AGENTS.md 与 skills/）就指回去；
+  // 不设则默认 data/agents（便携优先）。
+  //
+  // 为什么用「我们自己的变量」而不是让用户直接设 DSH_AGENTS_HOME：
+  // 上面的白名单重建会把所有 DSH_* 清掉，用户的 DSH_AGENTS_HOME 传不进来。
+  // 用 DSH_LOCAL_SHELL_* 前缀区分「本程序的配置」与「内核的配置」，语义更清楚。
+  const agentsHomeOverride = (process.env.DSH_LOCAL_SHELL_AGENTS_HOME || "").trim();
+  // 【为什么用 projectRoot 拼接而不是直接 path.resolve】
+  // sidecar 的 cwd 不是固定的：主程序没设 current_dir，于是继承它自己的 cwd——
+  // 用户从桌面快捷方式启动时可能是 C:WindowsSystem32，从项目目录启动才是项目目录。
+  // 直接 path.resolve(相对路径) 会跟着 cwd 变，同一个配置换个启动方式就指到别处去了。
+  // 以「程序目录」为基准才稳定可预期。
+  const projectRootDir = path.resolve(__dirname, "..", "..");
+  const resolvedOverride = agentsHomeOverride
+    ? (path.isAbsolute(agentsHomeOverride)
+        ? path.normalize(agentsHomeOverride)
+        : path.resolve(projectRootDir, agentsHomeOverride))
+    : "";
+  env.DSH_AGENTS_HOME = resolvedOverride || path.join(dshHome, "agents");
+  if (agentsHomeOverride) {
+    log(`[kernel-runner] agents 根使用用户指定路径：${env.DSH_AGENTS_HOME}（AGENTS.md 与 skills/ 都跟随）`);
+  }
   log(`[kernel-runner] spawn: node ${args.join(" ")} (DSH_HOME=${dshHome}, DSH_AGENTS_HOME=${env.DSH_AGENTS_HOME})`);
   // detached=false：跟 sidecar 同生命周期；shell 端用进程组管理做「程序死内核活」——
   // Windows 下由程序（Tauri）负责 taskkill /T，sidecar 崩了内核由 OS 孤儿化继续跑（复连逻辑见 ensureKernel）

@@ -1481,8 +1481,26 @@ fn main() {
                             // 适用于"窗口丢了 / token 过期 / 页面白屏"这类不需要重启内核的场景。
                             let tray_for_reconnect = tray_for_menu.clone();
                             std::thread::spawn(move || {
-                                // 【A15】改调公共函数：spawn 到 ready 帧就返回，
-                                // 不再用 output() 等常驻 sidecar 退出（会永远等不到）。
+                                // 【修复 2026-12-13】重连连不上的根因：
+                                // 原来直接 spawn 新 sidecar，但已有 sidecar 在跑时它返回
+                                // {"event":"reused"}（**不带 url**），于是拿不到地址 → 报失败。
+                                // 而这时内核明明好好活着，状态文件里就有带 token 的 URL。
+                                //
+                                // 正确顺序：先读状态文件（快、零进程），读不到再 spawn sidecar。
+                                // url_alive 在本文件里定义（探活），read_url_from_shell_state 在 debugger 模块
+                                let from_state = debugger::read_url_from_shell_state()
+                                    .filter(|u| url_alive(u));
+
+                                if let Some(u) = from_state {
+                                    debugger::log_line(&format!(
+                                        "[shell] 重连：复用状态文件里的 URL（内核仍在运行）"
+                                    ));
+                                    *tray_for_reconnect.lock().unwrap() = Some(u.clone());
+                                    show_or_open_dsh(&u);
+                                    return;
+                                }
+
+                                debugger::log_line("[shell] 重连：状态文件不可用（内核可能已退出），重新拉起 sidecar");
                                 match debugger::spawn_sidecar_until_ready(false) {
                                     Ok((text, _err, early)) => {
                                         if let Some(u) = first_ready_url(&text) {
@@ -1492,7 +1510,11 @@ fn main() {
                                             let why = early.unwrap_or_else(|| "未见 ready 帧".to_string());
                                             show_message_box(
                                                 "重连内核失败",
-                                                &format!("sidecar 没有返回可用地址（{}）。\n\n输出：\n{}", why, text.chars().take(400).collect::<String>()),
+                                                &format!(
+                                                    "内核未响应，且 sidecar 没有返回可用地址。\n\n原因：{}\n\n输出：\n{}",
+                                                    why,
+                                                    text.chars().take(400).collect::<String>()
+                                                ),
                                             );
                                         }
                                     }
