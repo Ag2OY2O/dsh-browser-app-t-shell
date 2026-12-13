@@ -1412,7 +1412,7 @@ fn main() {
                                 });
                             }
                         }
-                                                "check-workspaces" => {
+                        "check-workspaces" => {
                             // A5-4：手动复查。与启动时的自动检查走同一套逻辑：
                             // 全部正常 → 只弹一句「都正常」+ 写日志；有缺失 → 列清单让用户处理。
                             std::thread::spawn(move || {

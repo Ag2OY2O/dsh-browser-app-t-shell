@@ -1164,23 +1164,52 @@ pub fn spawn_sidecar_until_ready(force_restart: bool) -> Result<(String, String,
         cmd.arg("--force-restart");
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // 【修复 2026-12-13】加 CREATE_BREAKAWAY_FROM_JOB（0x0100_0000）。
-        //
-        // 背景：主程序用 Job Object（KILL_ON_JOB_CLOSE）管着启动时那个 sidecar。
-        // 这里的 spawn 是「重连/重启内核」临时拉起的**另一个** sidecar，
-        // 如果它继承了主程序所在的 Job，那么：
-        //   · 主程序一退出，这个 sidecar 会被连带杀掉（KILL_ON_JOB_CLOSE）
-        //   · 反过来，这个 sidecar 想 stopKernelOnPort 时也可能受 Job 约束
-        // 加 BREAKAWAY 让它彻底脱离 Job，生命周期只由它自己决定。
-        //
-        // 注意：若父进程没有 Job，这个标志会被忽略，不影响正常启动。
-        cmd.creation_flags(0x0800_0000 | 0x0100_0000);
-    }
 
-    let mut child = cmd.spawn().map_err(|e| {
+    // 【CREATE_BREAKAWAY_FROM_JOB 的真实约束 —— 审核指出，2026-12-13 修】
+    //
+    // 想让它脱离主程序的 Job，好让它在主程序退出时不被 KILL_ON_JOB_CLOSE 连带杀掉。
+    // 但这个标志有个硬前提：**父进程所在的 Job 必须允许 breakaway**
+    // （JOB_OBJECT_LIMIT_BREAKAWAY_OK）。
+    //
+    // 现实是：ensure_kill_on_close_job() 只设了 KILL_ON_JOB_CLOSE，**没设** BREAKAWAY_OK；
+    // 而且程序还可能被外部 Job 管着（Windows Terminal、启动器、CI）。
+    // 这些情况下 CreateProcess 会直接失败，返回 ERROR_ACCESS_DENIED(5)。
+    //
+    // 所以不能无条件加这个标志——加了会让重连/重启内核整条路径直接坏掉。
+    // 正确做法：先试带 BREAKAWAY，被拒绝就退回普通方式（放弃脱离 Job 的收益，
+    // 但保证功能可用）。宁可少一个防护，不能启动不了。
+    let child_result = {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+            // 第一次：尝试脱离 Job
+            let first = cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).spawn();
+            match first {
+                Ok(c) => {
+                    log_line("[sidecar] 已用 BREAKAWAY_FROM_JOB 拉起（脱离 Job）");
+                    Ok(c)
+                }
+                Err(e) if e.raw_os_error() == Some(5) => {
+                    // ERROR_ACCESS_DENIED：父 Job 不允许 breakaway，退回普通方式
+                    log_line(&format!(
+                        "[sidecar] BREAKAWAY 被拒绝（{}），退回普通启动（继承 Job）",
+                        e
+                    ));
+                    cmd.creation_flags(CREATE_NO_WINDOW).spawn()
+                }
+                Err(e) => Err(e),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            cmd.spawn()
+        }
+    };
+
+    let mut child = child_result.map_err(|e| {
         crate::node_check::node_error_hint(&e)
     })?;
 
