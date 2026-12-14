@@ -1105,6 +1105,41 @@ static ACT_RESULT: std::sync::Mutex<Option<(usize, String)>> = std::sync::Mutex:
 static WS_PENDING_UPDATE: std::sync::Mutex<Option<(usize, String, String)>> =
     std::sync::Mutex::new(None);
 
+/// 【D1 触发点 1】打开「管理 dsh 命令」前先查死链。
+///
+/// 只在**确实装过**（注册表有所有权记录）且**目录已经不在了**时才提示。
+/// 从没装过的人完全无感 —— 用户明确强调「不要误报」。
+///
+/// 查到了也不自动移除：改 PATH 是敏感操作，必须用户自己确认。
+fn handle_deadlink_before_dshcmd(h: Hwnd) {
+    let Some(dead) = crate::ops_maint::check_dsh_command_deadlink() else { return };
+    log_line(&format!(
+        "[dsh-cmd] 检测到死链：{}（目录已不存在）",
+        dead.recorded_dir
+    ));
+    let ok = ask_yes_no(
+        "检测到失效的 dsh 命令登记",
+        &format!(
+            "PATH 里还留着一条 dsh 命令登记，但它指向的目录已经不存在了。\n\n             失效路径：\n{}\n\n             通常是因为程序目录被移动或整个文件夹拷到了别的机器。\n\n             要现在把它从 PATH 里移除吗？\n             （移除只删这一条登记，不影响其他 dsh 安装）",
+            dead.recorded_dir
+        ),
+    );
+    if !ok {
+        set_act_output(h, "已保留失效登记，未做改动。");
+        return;
+    }
+    match crate::ops_maint::run_manager_op("remove") {
+        Ok(s) => {
+            log_line("[dsh-cmd] 已移除死链登记");
+            set_act_output(h, &format!("✅ 已移除失效登记\n\n{}", s));
+        }
+        Err(e) => {
+            log_line(&format!("[dsh-cmd] 移除死链失败：{}", e));
+            set_act_output(h, &format!("❌ 移除失败\n\n{}", e));
+        }
+    }
+}
+
 /// 把文本写进操作页的输出区。
 ///
 /// 【必须统一转 CRLF】Windows 的 EDIT 控件只认 \r\n，只写 \n 会被当成普通字符，
@@ -2460,6 +2495,11 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                             //
                             // 分工：对话框只收集「用户想做什么」，
                             // 真正的 PATH 改动在这里经二级确认后执行（不可逆操作要留确认点）。
+                            //
+                            // 【D1 触发点 1】打开前先查死链：程序目录被搬走后，
+                            // PATH 里那条登记会指向不存在的目录。提醒用户移除，但不自动改。
+                            // 没装过的人不受影响（check_dsh_command_deadlink 内部静默返回 None）。
+                            handle_deadlink_before_dshcmd(h);
                             match crate::ops_maint::inspect_dsh_command() {
                                 Ok(st) => {
                                     let choice = crate::dshcmd::show(h, st);

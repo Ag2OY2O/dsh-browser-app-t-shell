@@ -1225,6 +1225,48 @@ pub fn auto_check_kernel_update() {
     }
 }
 
+/// 【D1 触发点 2】启动时自动检测 dsh 命令死链。
+///
+/// 与「管理 dsh 命令」按钮里的检测共用同一个判据函数，
+/// 保证两条路径的结论永远一致（不会这边说有病、那边说没事）。
+///
+/// 三种结局：
+///   · 没装过        → 静默返回，不打日志不打扰（用户明确强调不要误报）
+///   · 装过且有效    → 静默返回
+///   · 装过但失效    → 提示用户移除，**不自动改 PATH**
+pub fn auto_check_dsh_command_deadlink() {
+    let Some(dead) = crate::ops_maint::check_dsh_command_deadlink() else {
+        // 没装过、或装了但一切正常。都不打扰用户。
+        return;
+    };
+
+    debugger::log_line(&format!(
+        "[dsh-cmd-auto-check] 检测到失效的 dsh 命令登记：{}",
+        dead.recorded_dir
+    ));
+
+    // 用「是/否」而不是单纯告知：用户点「是」才移除。
+    // 改 PATH 是敏感操作，绝不能在用户没点头的情况下动。
+    let ask = format!(
+        "PATH 里还留着一条 dsh 命令登记，但它指向的目录已经不存在了。\n\n         失效路径：\n{}\n\n         通常是因为程序目录被移动，或整个文件夹拷到了别的机器。\n         留着它不会有什么好处，终端里敲 dsh 可能报错或跑到别的版本上。\n\n         要现在把它从 PATH 里移除吗？\n         （只删这一条登记，不影响其他 dsh 安装；选「否」以后也能在\n         「打开调试后台 → 操作 → 管理 dsh 命令」里处理）",
+        dead.recorded_dir
+    );
+    if !ask_confirm("检测到失效的 dsh 命令登记", &ask) {
+        debugger::log_line("[dsh-cmd-auto-check] 用户选择暂不处理");
+        return;
+    }
+    match crate::ops_maint::run_manager_op("remove") {
+        Ok(s) => {
+            debugger::log_line("[dsh-cmd-auto-check] 已移除失效登记");
+            show_message_box("已移除失效登记", &s);
+        }
+        Err(e) => {
+            debugger::log_line(&format!("[dsh-cmd-auto-check] 移除失败：{}", e));
+            show_message_box("移除失败", &e);
+        }
+    }
+}
+
 /// 【P1】给 selfupdate 用的未完成任务数查询。
 ///
 /// 复用 count_unfinished_turns，保持与「退出」「重启内核」完全一致的判定口径——
@@ -1298,6 +1340,16 @@ fn main() {
     // 用法：
     //   dsh-local-shell.exe --open-ui   # 内核活着 → 打印地址直接返回；内核死了 → 拉起新的再返回
     // 输出：runtime/open-ui-result.log（成功写 OK + URL，失败写 ERR + 原因）
+    // 【D1 测试钩子】--check-deadlink：打印死链检测结论后退出。
+    // 死链提示是弹窗（模态），没法自动断言，所以留一个纯文本出口给脚本验收。
+    if std::env::args().nth(1).as_deref() == Some("--check-deadlink") {
+        match crate::ops_maint::check_dsh_command_deadlink() {
+            Some(d) => println!("DEADLINK\n{}", d.recorded_dir),
+            None => println!("OK_NONE"),
+        }
+        std::process::exit(0);
+    }
+
     if std::env::args().nth(1).as_deref() == Some("--open-ui") {
         let tray_state: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let result = match resolve_dsh_url(&tray_state) {
@@ -1902,6 +1954,20 @@ fn main() {
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_secs(30));
                 crate::auto_check_kernel_update();
+            });
+
+            // 【D1 触发点 2】启动时自动查一次 dsh 命令死链（用户要求）。
+            //
+            // 场景：整个文件夹拷到别的机器后，PATH 里那条登记指向老路径，
+            // 终端里敲 dsh 会报「找不到命令」或者跑到别的版本上。
+            //
+            // 三条纪律：
+            //   · 从没装过 → 静默跳过（check_dsh_command_deadlink 内部判断，不提示）
+            //   · 查到了 → 只**提示**用户移除，绝不自动改 PATH
+            //   · 延迟 45 秒，避开程序更新(20s)与内核更新(30s)的联网高峰
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(45));
+                crate::auto_check_dsh_command_deadlink();
             });
 
             // ③ 等内核就绪 → 用 Tabbit 打开（形态 A：不建 WebView2 窗口）

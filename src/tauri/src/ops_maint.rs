@@ -80,6 +80,43 @@ pub fn inspect_dsh_command() -> Result<crate::dshcmd::CmdState, String> {
 }
 
 
+/// 死链检测结果。None = 没有死链（或根本没装过）。
+#[derive(Debug, Clone)]
+pub struct DeadLink {
+    /// 注册表里记录的、当初安装时的目录（可能已经不存在）
+    pub recorded_dir: String,
+}
+
+/// 【D1】检测「dsh 命令」是否变成死链。
+///
+/// 背景：点「管理 dsh 命令 → 安装」会把 <程序目录>/src/shell/vendor/runtime/cli/bin
+/// 插到用户级 PATH 最前面，并在注册表记下所有权。整个文件夹拷到别的机器后，
+/// 这个路径就指空了 —— PATH 里留着一条指向不存在目录的记录。
+///
+/// **判据（用户明确强调不要误报）**：
+///   · 注册表 HKCU\Software\DeepSeekHarness\Command 的 Directory 值
+///     **存在** → 才算「装过」，才做后续检查；
+///   · 没这个值 → 什么都没装过 → 直接返回 None，静默跳过，绝不提示。
+///   · 有这个值但目录不存在 → 死链。
+///
+/// 为什么不用 CmdState.managed 判断：managed 要求 symlink 与指纹都对得上，
+/// 目录搬走时 symlink 自然失效，managed 会变 false，看起来像「没装过」——
+/// 那正是最需要提醒的场景，用它判断会漏报。
+pub fn check_dsh_command_deadlink() -> Option<DeadLink> {
+    // 先拿到「当初装到哪」——这个值只有注册表里那份记录最可靠。
+    let st = inspect_dsh_command().ok()?;
+    if st.owned_directory.trim().is_empty() {
+        // 没有所有权记录 = 从没装过。静默跳过（不检测、不提示）。
+        return None;
+    }
+    // 有记录，看看它现在还在不在
+    let dir = std::path::Path::new(&st.owned_directory);
+    if dir.is_dir() {
+        return None;
+    }
+    Some(DeadLink { recorded_dir: st.owned_directory.clone() })
+}
+
 /// 执行 command-manager 的 install / remove。
 ///
 /// 与 inspect 共用同一套启动参数（node + DSH_MANAGED_ROOT），
