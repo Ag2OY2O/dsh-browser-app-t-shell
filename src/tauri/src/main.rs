@@ -1066,6 +1066,48 @@ fn first_ready_url(stdout: &str) -> Option<String> {
     None
 }
 
+/// 打开或切回 DSH 界面；内核已经死了就顺手拉一个新的起来。
+///
+/// 【D3】原来托盘上有两个内核按钮：「重连内核」和「打开/切回界面」。
+/// 内核活着时两者行为完全一样（都是 show_or_open_dsh），只有内核死了才分叉。
+/// 合并后只留一个语义：**我要看到界面** —— 活着切窗口，死了拉新的。
+///
+/// 慢路径会跑满内核冷启动（实测 8-11 秒），所以：
+///   · 快路径由调用方同步执行，点下去就有反应；
+///   · 慢路径由调用方丢到后台线程，别冻住托盘菜单。
+///
+/// 返回 Ok(url) = 界面上已经有这个地址；Err(说明) = 拉不起来，调用方负责提示用户。
+fn resolve_dsh_url(tray_state: &Arc<Mutex<Option<String>>>) -> Result<String, String> {
+    // ① 状态文件最权威（带 token），且零进程开销
+    if let Some(u) = debugger::read_url_from_shell_state().filter(|u| url_alive(u)) {
+        *tray_state.lock().unwrap() = Some(u.clone());
+        return Ok(u);
+    }
+    // ② 内存缓存兜底：状态文件可能还没落盘
+    let cached = tray_state.lock().unwrap().clone();
+    if let Some(u) = cached.filter(|u| url_alive(u)) {
+        return Ok(u);
+    }
+    // ③ 两条都不通 → 内核确实不在了，重新拉 sidecar
+    debugger::log_line("[shell] 内核不在运行，重新拉起 sidecar");
+    let (text, _err, early) = debugger::spawn_sidecar_until_ready(false)?;
+    match first_ready_url(&text) {
+        Some(u) => {
+            debugger::log_line("[shell] 内核已重新就绪");
+            *tray_state.lock().unwrap() = Some(u.clone());
+            Ok(u)
+        }
+        None => {
+            let why = early.unwrap_or_else(|| "未见 ready 帧".to_string());
+            Err(format!(
+                "内核没有起来，sidecar 也没返回可用地址。\n\n原因：{}\n\n输出：\n{}",
+                why,
+                text.chars().take(400).collect::<String>()
+            ))
+        }
+    }
+}
+
 /// 检查是否有未完成的任务，有则弹确认框。
 ///
 /// 返回 true = 允许继续操作；false = 用户选择取消。
@@ -1237,6 +1279,27 @@ fn main() {
         std::process::exit(first_run::run());
     }
 
+    // 【D3 测试钩子】--open-ui：走一遍「打开/切回界面」的完整逻辑后退出。
+    //
+    // 为什么需要：托盘菜单的点击无法从进程外触发（SendMessage 跨进程返回 null，
+    // 详见 HANDOFF 第十二节），要自动验收 D3「内核死了能拉新」就只能从程序内部触发。
+    // 与 --tab= 同一套思路：给程序留一个可脚本化的入口，而不是从外部模拟点击。
+    //
+    // 用法：
+    //   dsh-local-shell.exe --open-ui   # 内核活着 → 打印地址直接返回；内核死了 → 拉起新的再返回
+    // 输出：runtime/open-ui-result.log（成功写 OK + URL，失败写 ERR + 原因）
+    if std::env::args().nth(1).as_deref() == Some("--open-ui") {
+        let tray_state: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let result = match resolve_dsh_url(&tray_state) {
+            Ok(u) => format!("OK\n{}", u),
+            Err(e) => format!("ERR\n{}", e),
+        };
+        let out = debugger::project_root().join("runtime/open-ui-result.log");
+        let _ = std::fs::write(&out, &result);
+        println!("{}", result);
+        std::process::exit(if result.starts_with("OK") { 0 } else { 1 });
+    }
+
     // 【B22】清空外部 DSH_* 变量（在内核 spawn 前由 kernel-runner 再做一次，
     // 这里清是为了让程序自己读环境时也不被污染）
     // 注：实际隔离在 src/shell/kernel-runner.js:33 完成，程序侧只负责不主动注入。
@@ -1274,10 +1337,8 @@ fn main() {
             // 【P1】与「检查内核更新」并列但语义不同：这条查的是本程序自己的版本
             let self_update_item = MenuItem::with_id(app, "check-self-update", "检查程序更新", true, None::<&str>)?;
             let dsh_cmd = MenuItem::with_id(app, "dsh-command", "管理 dsh 命令", true, None::<&str>)?;
-            // 「重启内核」拆成两项（用户选方案 C）：
-            //   reconnect-kernel: 复连已有内核，换 token 重开窗口。零风险，不中断任务。
-            //   force-restart-kernel: 真停内核再起。会中断正在跑的任务，必须二次确认。
-            let reconnect_item = MenuItem::with_id(app, "reconnect-kernel", "重连内核（不动进程，只换连接）", true, None::<&str>)?;
+            // 【D3】原来「重连内核」与「打开/切回界面」在内核活着时行为完全一样，
+            // 只有内核死了才分叉。合并成一个入口：活着切窗口，死了拉新内核。
             let force_restart_item = MenuItem::with_id(app, "force-restart-kernel", "重启内核（会中断正在运行的任务）", true, None::<&str>)?;
             // 【A6-6c 语义修正】原「重启程序（不影响内核）」是假承诺：
             // 程序退出 → Job 句柄关闭 → KILL_ON_JOB_CLOSE 生效 → sidecar 与内核连带被杀。
@@ -1290,7 +1351,7 @@ fn main() {
             let quit_item = MenuItem::with_id(app, "quit", "退出（同时收内核）", true, None::<&str>)?;
             // A5-4：手动触发工作区检查。启动时已自动跑一次，这里给用户主动复查的入口。
             let ws_check_item = MenuItem::with_id(app, "check-workspaces", "检查工作区路径", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&self_update_item, &update_item, &dsh_cmd, &ws_check_item, &reconnect_item, &force_restart_item, &restart_shell_item, &debugger_open, &debugger_close, &reload_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&self_update_item, &update_item, &dsh_cmd, &ws_check_item, &force_restart_item, &restart_shell_item, &debugger_open, &debugger_close, &reload_item, &quit_item])?;
             let tray_for_icon = tray_state.clone();
             let tray_for_menu = tray_state.clone();
             // 退出时需连 sidecar 一起杀（否则内核变孤儿），取出 pid 共享给菜单闭包
@@ -1305,24 +1366,31 @@ fn main() {
                         // 实测：Tabbit 已运行时 --app= 会把现有窗口切回该页面（浏览器单窗口语义），
                         //       Tabbit 未运行时自动拉起本体再开窗。
                         // 所以这里不需要判断"窗口是否已存在"，直接调用即可。
-                        let url = tray_for_icon.lock().unwrap().clone();
-                        match url {
-                            Some(u) if url_alive(&u) => {
+                        // 【D3】点托盘图标 = 我要看到界面。
+                        // 内核活着就切窗口；已经死了就后台拉一个新的，不再劝用户「退出重开」。
+                        let cached = tray_for_icon.lock().unwrap().clone();
+                        // 探测顺序与 resolve_dsh_url 一致：状态文件（带 token、最权威）→ 内存缓存
+                        let alive = debugger::read_url_from_shell_state()
+                            .filter(|u| url_alive(u))
+                            .or_else(|| cached.filter(|u| url_alive(u)));
+                        match alive {
+                            Some(u) => {
+                                *tray_for_icon.lock().unwrap() = Some(u.clone());
                                 // 已存在就切前台，不存在才开；带防连点（详见 show_or_open_dsh）
                                 show_or_open_dsh(&u);
                             }
-                            Some(_) => {
-                                // URL 过期或内核已死：不要开空窗口
-                                show_message_box(
-                                    "DSH 内核没在运行",
-                                    "页面地址已失效（内核进程不在）。\n\n请退出程序后重新启动，让它重新拉起内核。",
-                                );
-                            }
                             None => {
-                                show_message_box(
-                                    "DSH 还没准备好",
-                                    "内核尚未就绪，请稍等几秒再点。\n\n若长时间如此，请检查 sidecar 日志。",
-                                );
+                                // 慢路径丢后台：内核冷启动 8-11 秒，不能冻住托盘事件循环
+                                let tray_for_revive = tray_for_icon.clone();
+                                std::thread::spawn(move || {
+                                    match resolve_dsh_url(&tray_for_revive) {
+                                        Ok(u) => show_or_open_dsh(&u),
+                                        Err(e) => {
+                                            debugger::log_line(&format!("[shell] 打开界面失败：{}", e));
+                                            show_message_box("打开界面失败", &e);
+                                        }
+                                    }
+                                });
                             }
                         }
                     }
@@ -1442,63 +1510,40 @@ fn main() {
                             });
                         }
                         "reload" => {
-                            // 形态 A 下没有 WebView 对象可 eval；重开窗口即等于刷新。
-                            // 【修】必须先关掉旧窗口再开：Tabbit 把不同 URL 当不同窗口，
-                            // token 每轮都变，直接 open 会越点越多窗口（用户实测反馈）。
-                            let url = tray_for_menu.lock().unwrap().clone();
-                            match url {
+                            // 【D3】原「重连内核」已并入这里：内核活着就切窗口，死了就拉新的。
+                            // 形态 A 下没有 WebView 对象可 eval，重开窗口即等于刷新。
+                            // 快路径（内核还活着）同步做，保持点下去就有反应的即时感；
+                            // 慢路径（冷启动 8-11 秒黑盒）丢后台线程，不冻住托盘菜单。
+                            let cached = tray_for_menu.lock().unwrap().clone();
+                            // 探测顺序：状态文件（最权威，带 token）→ 内存缓存。
+                            // 两者都要过 url_alive，否则拿过期 URL 会开出空窗口。
+                            let alive = debugger::read_url_from_shell_state()
+                                .filter(|u| url_alive(u))
+                                .or_else(|| cached.filter(|u| url_alive(u)));
+
+                            match alive {
                                 Some(u) => {
+                                    *tray_for_menu.lock().unwrap() = Some(u.clone());
                                     // 已存在就切前台，不存在才开；绝不关闭任何窗口
                                     show_or_open_dsh(&u);
                                 }
-                                None => show_message_box("打开失败", "内核尚未就绪。"),
-                            }
-                        }
-                        "reconnect-kernel" => {
-                            // 重连：不动任何进程，只是重新跑 sidecar 拿当前 URL 并开窗。
-                            // 适用于"窗口丢了 / token 过期 / 页面白屏"这类不需要重启内核的场景。
-                            let tray_for_reconnect = tray_for_menu.clone();
-                            std::thread::spawn(move || {
-                                // 【修复 2026-12-13】重连连不上的根因：
-                                // 原来直接 spawn 新 sidecar，但已有 sidecar 在跑时它返回
-                                // {"event":"reused"}（**不带 url**），于是拿不到地址 → 报失败。
-                                // 而这时内核明明好好活着，状态文件里就有带 token 的 URL。
-                                //
-                                // 正确顺序：先读状态文件（快、零进程），读不到再 spawn sidecar。
-                                // url_alive 在本文件里定义（探活），read_url_from_shell_state 在 debugger 模块
-                                let from_state = debugger::read_url_from_shell_state()
-                                    .filter(|u| url_alive(u));
-
-                                if let Some(u) = from_state {
-                                    debugger::log_line(&format!(
-                                        "[shell] 重连：复用状态文件里的 URL（内核仍在运行）"
-                                    ));
-                                    *tray_for_reconnect.lock().unwrap() = Some(u.clone());
-                                    show_or_open_dsh(&u);
-                                    return;
-                                }
-
-                                debugger::log_line("[shell] 重连：状态文件不可用（内核可能已退出），重新拉起 sidecar");
-                                match debugger::spawn_sidecar_until_ready(false) {
-                                    Ok((text, _err, early)) => {
-                                        if let Some(u) = first_ready_url(&text) {
-                                            *tray_for_reconnect.lock().unwrap() = Some(u.clone());
-                                            show_or_open_dsh(&u);
-                                        } else {
-                                            let why = early.unwrap_or_else(|| "未见 ready 帧".to_string());
-                                            show_message_box(
-                                                "重连内核失败",
-                                                &format!(
-                                                    "内核未响应，且 sidecar 没有返回可用地址。\n\n原因：{}\n\n输出：\n{}",
-                                                    why,
-                                                    text.chars().take(400).collect::<String>()
-                                                ),
-                                            );
+                                None => {
+                                    // 内核确实不在了：后台重新拉起，逻辑统一走 resolve_dsh_url
+                                    let tray_for_revive = tray_for_menu.clone();
+                                    std::thread::spawn(move || {
+                                        match resolve_dsh_url(&tray_for_revive) {
+                                            Ok(u) => show_or_open_dsh(&u),
+                                            Err(e) => {
+                                                debugger::log_line(&format!(
+                                                    "[shell] 打开界面失败：{}",
+                                                    e
+                                                ));
+                                                show_message_box("打开界面失败", &e);
+                                            }
                                         }
-                                    }
-                                    Err(e) => show_message_box("重连内核失败", &e),
+                                    });
                                 }
-                            });
+                            }
                         }
                         "force-restart-kernel" => {
                             // 真重启：先拦任务，再以 --force-restart 跑 sidecar（它会停旧内核再起新的）。
