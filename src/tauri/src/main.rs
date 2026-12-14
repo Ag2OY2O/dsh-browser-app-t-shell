@@ -1066,6 +1066,16 @@ fn first_ready_url(stdout: &str) -> Option<String> {
     None
 }
 
+/// 给调试后台用的无参版本：内部自建一个临时 tray_state。
+///
+/// 为什么需要包装：debugger.rs 是独立进程，没有托盘那份 Arc<Mutex<Option<String>>>。
+/// 它的「打开/切回界面」只需要一个结论（拿到 URL 没有），
+/// 缓存由主程序自己维护，不该让后台去碰。
+pub fn resolve_dsh_url_now() -> Result<String, String> {
+    let scratch: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    resolve_dsh_url(&scratch)
+}
+
 /// 打开或切回 DSH 界面；内核已经死了就顺手拉一个新的起来。
 ///
 /// 【D3】原来托盘上有两个内核按钮：「重连内核」和「打开/切回界面」。

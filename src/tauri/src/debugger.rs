@@ -47,7 +47,7 @@ const BN_CLICKED: u16 = 0;
 const IDC_REFRESH: i32 = 1001;
 const CHILD_STATE: i32 = 2001;
 // 【A6-6】操作页控件
-const IDC_ACT_RECONNECT: i32 = 6001;
+// 【D3】6001 原为「重连内核」，已并入「打开/切回界面」，该 ID 作废不复用。
 const IDC_ACT_RESTART: i32 = 6002;
 const IDC_ACT_OUTPUT: i32 = 6003;
 // 【A6-6b】操作页扩容：4 个新操作
@@ -1323,14 +1323,14 @@ fn run_sidecar_and_get_url(force_restart: bool) -> String {
             } else {
                 msg.push_str(&format!("✅ 成功\n\n内核地址：{}\n\n", u));
                 msg.push_str("sidecar 已在后台常驻（健康监视同步启动，日志见 runtime/health.log）。\n");
-                msg.push_str("需要窗口的话，请从托盘菜单点「打开 DSH」，或点「重连内核」。\n");
+                msg.push_str("需要窗口的话，请从托盘菜单点「打开/切回界面」。\n");
             }
         }
         None => {
             msg.push_str("❌ 没有拿到内核地址\n\n");
             msg.push_str("（90 秒内没等到 ready 帧，且 runtime/shell-state.json 里也没有可用地址）\n\n");
             msg.push_str("常见原因：内核冷启动超过 90 秒、Node.js 不在 PATH、或内核目录缺失。\n");
-            msg.push_str("可先点「重连内核」看当前状态，或查看日志页的 sidecar 输出。\n\n");
+            msg.push_str("可先点「打开 / 切回界面」重试（它会自动拉起内核），或查看日志页的 sidecar 输出。\n\n");
         }
     }
     if !stderr.trim().is_empty() {
@@ -1950,20 +1950,22 @@ unsafe fn relayout(h: Hwnd, w: i32, ht: i32) {
     let col_w = (cw - 2 * 12) / 3;
     let y1 = cy + 56;
     let y2 = cy + 96;
-    place(IDC_ACT_RECONNECT, cx, y1, col_w, 32);
-    place(IDC_ACT_RESTART, cx + col_w + 12, y1, col_w, 32);
-    place(IDC_ACT_UPDATE, cx + (col_w + 12) * 2, y1, col_w, 32);
-    place(IDC_ACT_DSHCMD, cx, y2, col_w, 32);
-    place(IDC_ACT_OPENUI, cx + col_w + 12, y2, col_w, 32);
-    place(IDC_ACT_ENV, cx + (col_w + 12) * 2, y2, col_w, 32);
+    place(IDC_ACT_RESTART, cx, y1, col_w, 32);
+    place(IDC_ACT_UPDATE, cx + col_w + 12, y1, col_w, 32);
+    place(IDC_ACT_DSHCMD, cx + (col_w + 12) * 2, y1, col_w, 32);
+    place(IDC_ACT_OPENUI, cx, y2, col_w, 32);
+    place(IDC_ACT_ENV, cx + col_w + 12, y2, col_w, 32);
     // 【A13/A12】第 3 行：两个清理操作并排
     let y3 = cy + 136;
     place(IDC_ACT_CLEAN, cx, y3, col_w, 32);
     place(IDC_ACT_PRUNE, cx + col_w + 12, y3, col_w, 32);
     place(IDC_ACT_HEALTH, cx + (col_w + 12) * 2, y3, col_w, 32);
-    // 【P1】第 4 行：检查程序更新（单独一行，避免和内核更新混淆）
+    // 【P1】第 4 行：检查程序更新 + 关闭调试后台（并排，省一行）
+    // 【修重叠】原来 CLOSE_SELF 只在创建时给了初始坐标、从没进过 relayout，
+    //   窗口一缩放它就停在原地，边框从「检查程序更新」下面露出来（用户截图发现）。
     let y4 = cy + 176;
     place(IDC_ACT_SELF_UPDATE, cx, y4, col_w, 32);
+    place(IDC_ACT_CLOSE_SELF, cx + col_w + 12, y4, col_w, 32);
     // 输出区填满剩余高度
     let out_y = y4 + 40;
     let out_h = (cy + ch - out_y - 8).max(100);
@@ -1983,7 +1985,7 @@ fn page_of_control(id: i32) -> Option<i32> {
         // 【修串台】扫描来源那几个控件也必须登记，否则切页时不隐藏
         | IDC_WS_SCAN_DEFAULT | IDC_WS_SCAN_PROJECT | IDC_WS_SCAN_EDIT
         | IDC_WS_SCAN_CUSTOM | IDC_WS_SCAN_BROWSE => Some(TAB_WORKSPACE),
-        CHILD_STATE | IDC_ACT_RECONNECT | IDC_ACT_RESTART | IDC_ACT_OUTPUT
+        CHILD_STATE | IDC_ACT_RESTART | IDC_ACT_OUTPUT
         | IDC_ACT_UPDATE | IDC_ACT_DSHCMD | IDC_ACT_OPENUI | IDC_ACT_ENV
         | IDC_ACT_CLEAN | IDC_ACT_PRUNE | IDC_ACT_HEALTH
         | IDC_ACT_CLOSE_SELF | IDC_ACT_SELF_UPDATE => Some(TAB_ACTIONS),
@@ -2180,17 +2182,16 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                     );
                     if !c.is_null() { SendMessageW(c, WM_SETFONT, font as usize, 1); }
                 };
-                mk_act_btn("重连内核（不中断）", IDC_ACT_RECONNECT, 22, 100, 220);
-                mk_act_btn("重启内核（会中断）", IDC_ACT_RESTART, 254, 100, 220);
-                mk_act_btn("检查内核更新", IDC_ACT_UPDATE, 486, 100, 180);
-                mk_act_btn("管理 dsh 命令", IDC_ACT_DSHCMD, 22, 142, 220);
-                mk_act_btn("打开 / 切回界面", IDC_ACT_OPENUI, 254, 142, 220);
-                mk_act_btn("环境变量编辑", IDC_ACT_ENV, 486, 142, 180);
+                mk_act_btn("重启内核（会中断）", IDC_ACT_RESTART, 22, 100, 220);
+                mk_act_btn("检查内核更新", IDC_ACT_UPDATE, 254, 100, 220);
+                mk_act_btn("管理 dsh 命令", IDC_ACT_DSHCMD, 486, 100, 180);
+                mk_act_btn("打开 / 切回界面", IDC_ACT_OPENUI, 22, 142, 220);
+                mk_act_btn("环境变量编辑", IDC_ACT_ENV, 254, 142, 220);
                 // 【A13】第 3 行：清理运行时垃圾
                 mk_act_btn("清理运行时垃圾", IDC_ACT_CLEAN, 22, 184, 220);
                 mk_act_btn("清理空会话", IDC_ACT_PRUNE, 254, 184, 220);
                 mk_act_btn("立即体检", IDC_ACT_HEALTH, 486, 184, 180);
-                mk_act_btn("关闭调试后台", IDC_ACT_CLOSE_SELF, 22, 226, 220);
+                mk_act_btn("关闭调试后台", IDC_ACT_CLOSE_SELF, 254, 268, 220);
                 // 【审核修复】原来写 y=176，与第 3 行（184..216）重叠；
                 // relayout 只在 WM_SIZE 时跑，初始位置就是用户看到的样子。改到第 5 行 y=268。
                 mk_act_btn("检查程序更新", IDC_ACT_SELF_UPDATE, 22, 268, 220);
@@ -2402,17 +2403,6 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                         IDC_REFRESH => {
                             set_status(GetDlgItem(h, IDC_STATUS_EDIT), "正在读取状态…（后台采集中）");
                             PostMessageW(h, WM_APP_READY, 0, 0);
-                        }
-                        IDC_ACT_RECONNECT => {
-                            // 【A6-6】重连内核：不动进程，只重跑 sidecar 拿地址。
-                            // 零风险，故用一级（直接执行，不弹确认）。
-                            set_act_output(h, "正在重连…（不会中断正在运行的任务）");
-                            let hwnd_val = h as usize;
-                            std::thread::spawn(move || {
-                                let r = run_sidecar_and_get_url(false);
-                                ACT_RESULT.lock().unwrap().replace((hwnd_val, r));
-                                PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);
-                            });
                         }
                         IDC_ACT_RESTART => {
                             // 【A6-6】重启内核：危险操作 → 三级确认（必须输入 RESTART）。
@@ -2701,7 +2691,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                                     } else {
                                                         msg.push_str(&format!("❌ 内核无响应\n\n原因：{}\n耗时：{} ms\n", code.trim_matches('"'), ms));
                                                         msg.push_str("\n这可能是：内核正在启动、已卡死、或进程已退出。\n");
-                                                        msg.push_str("→ 可点「重连内核」确认，或看日志页的 health.log。\n");
+                                                        msg.push_str("→ 可点「打开 / 切回界面」让它自动拉起，或看日志页的 health.log。\n");
                                                     }
                                                     msg.push_str(&format!("\n地址：{}\n", u.replace("token=", "token=***&x=").split("&x=").next().unwrap_or(&u)));
                                                 }
@@ -2725,7 +2715,7 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                 }
                                 None => set_act_output(
                                     h,
-                                    "❌ 读不到内核地址。\n\n请先在托盘点「重连内核」，或重启程序。\n",
+                                    "❌ 读不到内核地址。\n\n请先在托盘点「打开/切回界面」，它会自动拉起内核。\n",
                                 ),
                             }
                         }
@@ -2734,6 +2724,10 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                             // 它内含窗口去重（句柄优先 → 标题筛选 → 防连点），
                             // 所以从后台调用也不会开出多个窗口。
                             // 安全红线：只切前台或开新窗，绝不关闭任何用户窗口。
+                            //
+                            // 【D3】原「重连内核」按钮已并入这里：读不到地址不再劝用户重启，
+                            // 而是后台拉一个新的内核起来再开窗（与托盘「打开/切回界面」同一语义）。
+                            // 慢路径（冷启动 8-11 秒）必须在后台线程，不能卡住调试窗口的消息循环。
                             match read_url_from_shell_state() {
                                 Some(u) => {
                                     crate::show_or_open_dsh(&u);
@@ -2742,10 +2736,24 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                         u
                                     ));
                                 }
-                                None => set_act_output(
-                                    h,
-                                    "❌ 读不到内核地址。\n\n请先在托盘点「重连内核」，或重启程序。\n",
-                                ),
+                                None => {
+                                    set_act_output(h, "内核不在运行，正在后台拉起…（冷启动约 8-11 秒）");
+                                    let hwnd_val = h as usize;
+                                    std::thread::spawn(move || {
+                                        let r = match crate::resolve_dsh_url_now() {
+                                            Ok(u) => {
+                                                crate::show_or_open_dsh(&u);
+                                                format!(
+                                                    "✅ 内核已重新就绪，界面已打开。\n\n内核地址：\n{}\n",
+                                                    u
+                                                )
+                                            }
+                                            Err(e) => format!("❌ 打开界面失败\n\n{}", e),
+                                        };
+                                        ACT_RESULT.lock().unwrap().replace((hwnd_val, r));
+                                        PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);
+                                    });
+                                }
                             }
                         }
                         IDC_ACT_ENV => {
