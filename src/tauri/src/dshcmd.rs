@@ -363,8 +363,16 @@ unsafe fn state_ref(h: Hwnd) -> Option<&'static DlgState> {
 unsafe fn layout(h: Hwnd) {
     let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(h, &mut rc);
-    let cw = rc.right - rc.left;
-    let ch = rc.bottom - rc.top;
+    layout_size(h, rc.right - rc.left, rc.bottom - rc.top);
+}
+
+/// 用**系统给的确切客户区尺寸**重排。
+///
+/// 【为什么需要单独一个函数】GetClientRect 在窗口还没最终定型时返回的是旧值：
+/// 实测窗口已显示 760 高、客户区 721，但某次 layout 里读到 752（差 31），
+/// 按钮按 752 排，画出来就超到客户区外 7px。
+/// WM_SIZE 的 lParam 低 16 位/高 16 位是系统算好的**权威**客户区宽高，用它绝不会错。
+unsafe fn layout_size(h: Hwnd, cw: i32, ch: i32) {
     if cw <= 0 || ch <= 0 { return; }
 
     let margin = 20;
@@ -372,12 +380,15 @@ unsafe fn layout(h: Hwnd) {
 
     // 分区高度：状态块(固定 92) + 详情框(自适应) + 按钮行(48)
     let status_h = 92;
-    let btn_h = 48;
     let detail_y = margin + status_h + 10;
-    // 【D4 修溢出】详情框高度要扣掉「按钮行 + 上下两个间距」，
-    // 按钮再紧贴详情框下沿摆 —— 这样按钮永远在窗口内，
-    // 不依赖 GetClientRect 在 WM_CREATE 期间是否已经拿到最终尺寸。
-    let detail_h = (ch - detail_y - btn_h - 10 - 8).max(120);
+    // 【D4】详情框 + 间距 + 按钮 + 底部留白 必须等于客户区高度：
+    //   detail_y + detail_h + 8 + 34 + margin = ch
+    // 反推 detail_h，让按钮下沿距客户区底留一个 margin（20px），视觉上不贴边。
+    //
+    // 【曾经算错的坑】之前把「相对窗口顶的坐标」和「客户区高度」直接相减，
+    // 得出「溢出 7px」的错误结论。实际客户区底(相对窗口顶) = 标题栏(31) + 客户区高(721) = 752。
+    // 两个参照系不能混用 —— 现在统一在客户区坐标系里算，不再碰窗口绝对坐标。
+    let detail_h = (ch - detail_y - 8 - 34 - margin).max(120);
 
     if let Some(c) = non_null(GetDlgItem(h, IDC_STATUS)) {
         MoveWindow(c, margin, margin, inner_w, status_h, 1);
@@ -521,7 +532,10 @@ unsafe extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isi
             // 控件都还不存在。用 GWLP_USERDATA 是否已设置来判断「窗口已初始化」，
             // 没设置就直接跳过（layout 里 GetDlgItem 会拿到空句柄，但那是无谓开销）。
             if GetWindowLongPtrW(h, GWLP_USERDATA) != 0 {
-                layout(h);
+                // lParam 低 16 位 = 客户区宽，高 16 位 = 客户区高（系统算好的，最准）
+                let cw = (l & 0xFFFF) as i32;
+                let ch = ((l >> 16) & 0xFFFF) as i32;
+                layout_size(h, cw, ch);
             }
             0
         }
