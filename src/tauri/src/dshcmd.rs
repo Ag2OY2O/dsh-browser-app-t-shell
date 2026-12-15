@@ -37,6 +37,8 @@ extern "system" {
     fn GetDlgItem(h: Hwnd, id: i32) -> Hwnd;
     fn SendMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
     fn GetSystemMetrics(i: i32) -> i32;
+    fn GetClientRect(h: Hwnd, r: *mut Rect) -> Bool;
+    fn MoveWindow(h: Hwnd, x: i32, y: i32, w: i32, hh: i32, repaint: Bool) -> Bool;
     fn GetMessageW(msg: *mut Msg, h: Hwnd, min: u32, max: u32) -> i32;
     fn TranslateMessage(msg: *const Msg) -> Bool;
     fn DispatchMessageW(msg: *const Msg) -> isize;
@@ -115,6 +117,11 @@ const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_CAPTION: u32 = 0x00C0_0000;
 const WS_SYSMENU: u32 = 0x0008_0000;
 const WS_POPUP: u32 = 0x8000_0000;
+// 【D4】可缩放窗口：WS_THICKFRAME 允许拖边框改变大小，WS_MAXIMIZEBOX 允许最大化。
+// 后台窗口一直有这两项，托盘对话框原来没有，所以尺寸写死、用户没法放大看长文本。
+const WS_THICKFRAME: u32 = 0x0004_0000;
+const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+const WM_SIZE: u32 = 0x0005;
 const WS_TABSTOP: u32 = 0x0001_0000;
 const WS_VSCROLL: u32 = 0x0020_0000;
 const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
@@ -132,13 +139,23 @@ const GWLP_USERDATA: i32 = -21;
 /// 用全局原子量传值，因为窗口销毁时状态盒已释放，拿不到 Box 里的字段。
 static TAKEN_CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+
 const IDC_INFO: i32 = 7101;
+/// 【D4】状态区：一行大字说明当前是「已安装 / 需修复 / 未安装」。
+const IDC_STATUS: i32 = 7100;
 const IDC_BTN_INSTALL: i32 = 7110;
 const IDC_BTN_REPAIR: i32 = 7111;
 const IDC_BTN_REMOVE: i32 = 7112;
 const IDC_BTN_CLOSE: i32 = 7113;
 
-const DLG_W: i32 = 680;
+// 【D4】尺寸对齐调试后台那套（780x760）：原来 680x520 又小又挤，
+// 正文全塞在一个只读框里，用户评价「好丑」「有点小」。
+// 现在与之保持一致，并且可缩放（WS_THICKFRAME），布局在 WM_SIZE 里重排。
+const DLG_W: i32 = 780;
+const DLG_H: i32 = 760;
 
 /// 官方脚本 inspect 返回的状态
 #[derive(Debug, Default, Clone)]
@@ -277,13 +294,18 @@ pub unsafe fn show(parent: Hwnd, st: CmdState) -> Chosen {
 
     let sw = GetSystemMetrics(0);
     let sh = GetSystemMetrics(1);
-    // 高 520：详情区 380 + 按钮行 + 边距
-    let hgt = 520;
+    // 【D4】尺寸对齐调试后台（780x760），并支持拖边框缩放。
+    //
+    // 小屏要能装下：GetSystemMetrics 给的是**屏幕**尺寸，但任务栏会吃掉底部一条，
+    // 所以按「屏幕高 - 120」留出标题栏 + 任务栏的余量（实测 1440x900 屏上
+    // 760 的窗口 + 标题栏会顶到任务栏，按钮行被遮住）。
+    let w = DLG_W.min(sw - 80);
+    let hgt = DLG_H.min(sh - 120).max(420);
     let title = wide("管理 dsh 命令");
     let h = CreateWindowExW(
         0, cls.as_ptr(), title.as_ptr(),
-        WS_POPUP | WS_CAPTION | WS_SYSMENU,
-        (sw - DLG_W) / 2, (sh - hgt) / 2, DLG_W, hgt,
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX,
+        (sw - w) / 2, (sh - hgt) / 2, w, hgt,
         parent, std::ptr::null_mut(), inst, ptr as *mut c_void,
     );
     if h.is_null() {
@@ -294,6 +316,9 @@ pub unsafe fn show(parent: Hwnd, st: CmdState) -> Chosen {
     if !parent.is_null() { EnableWindow(parent, 0); }
     ShowWindow(h, 5);
     UpdateWindow(h);
+    // 【D4】WM_CREATE 里那次 layout 用的是「窗口还没显示」时的客户区，
+    // 尺寸不准（实测按钮会摆到客户区外）。显示完再排一次，这次拿到的是真实客户区。
+    layout(h);
 
     let mut msg = Msg::default();
     let mut chosen = Chosen::None;
@@ -331,46 +356,111 @@ unsafe fn state_ref(h: Hwnd) -> Option<&'static DlgState> {
     if p.is_null() { None } else { Some(&*p) }
 }
 
+/// 【D4】按窗口当前大小重排所有控件。
+///
+/// 为什么单独抽出来：窗口现在可缩放（WS_THICKFRAME），
+/// 拖边框时要跟着重算；写死在 build 里就只能在初始尺寸下正确。
+unsafe fn layout(h: Hwnd) {
+    let mut rc = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(h, &mut rc);
+    let cw = rc.right - rc.left;
+    let ch = rc.bottom - rc.top;
+    if cw <= 0 || ch <= 0 { return; }
+
+    let margin = 20;
+    let inner_w = cw - margin * 2;
+
+    // 分区高度：状态块(固定 92) + 详情框(自适应) + 按钮行(48)
+    let status_h = 92;
+    let btn_h = 48;
+    let detail_y = margin + status_h + 10;
+    // 【D4 修溢出】详情框高度要扣掉「按钮行 + 上下两个间距」，
+    // 按钮再紧贴详情框下沿摆 —— 这样按钮永远在窗口内，
+    // 不依赖 GetClientRect 在 WM_CREATE 期间是否已经拿到最终尺寸。
+    let detail_h = (ch - detail_y - btn_h - 10 - 8).max(120);
+
+    if let Some(c) = non_null(GetDlgItem(h, IDC_STATUS)) {
+        MoveWindow(c, margin, margin, inner_w, status_h, 1);
+    }
+    if let Some(c) = non_null(GetDlgItem(h, IDC_INFO)) {
+        MoveWindow(c, margin, detail_y, inner_w, detail_h, 1);
+    }
+
+    // 按钮行紧贴详情框下沿（不用 ch 反推，避免客户区高度取错时掉到窗口外）
+    let by = detail_y + detail_h + 8;
+    let bw = 112;
+    let gap = 12;
+    // 从右往左排：关闭固定最右，其余按「修复/移除/安装」的逆序往左递推。
+    // 顺序与 build() 里创建顺序相反，保证视觉上是 [安装] [关闭] 这种自然排布。
+    let mut x = cw - margin - bw;
+    for id in [IDC_BTN_CLOSE, IDC_BTN_REMOVE, IDC_BTN_REPAIR, IDC_BTN_INSTALL] {
+        if !button_visible(h, id) { continue; }
+        if let Some(c) = non_null(GetDlgItem(h, id)) {
+            MoveWindow(c, x, by, bw, 34, 1);
+            x -= bw + gap;
+        }
+    }
+}
+
+unsafe fn non_null(h: Hwnd) -> Option<Hwnd> { if h.is_null() { None } else { Some(h) } }
+
+/// 某个按钮在当前状态下是否应该显示。
+///
+/// 【为什么用函数而不是 Vec】layout() 在拖动窗口时会被 WM_SIZE 高频调用，
+/// 每次构造 Vec 都是无谓的堆分配。直接按 id 判断，零分配。
+unsafe fn button_visible(h: Hwnd, id: i32) -> bool {
+    if id == IDC_BTN_CLOSE { return true; }
+    let Some(st) = state_ref(h) else { return id == IDC_BTN_CLOSE };
+    match id {
+        IDC_BTN_INSTALL => !st.state.managed,
+        IDC_BTN_REMOVE => st.state.managed,
+        IDC_BTN_REPAIR => st.state.managed && !st.state.available,
+        _ => false,
+    }
+}
+
 unsafe fn build(h: Hwnd, st: &DlgState) {
     let inst = GetModuleHandleW(std::ptr::null());
     let font = make_font();
+    // 状态早已由 WM_CREATE 存进 GWLP_USERDATA，layout/button_visible 直接读，
+    // 不再另设全局裸指针（那在多线程下是 UB）。
 
-    // 详情区：只读多行 EDIT，带滚动条（内容可能很长）
+    // ① 状态区：大字标题 + 副标题（原来这些东西混在正文里，看不出重点）
+    let headline = if st.state.managed {
+        if st.state.available { "Desktop 命令已安装" } else { "Desktop 命令需要修复" }
+    } else {
+        "本项目的 dsh 命令尚未添加到终端"
+    };
+    let status = CreateWindowExW(
+        0, wide("STATIC").as_ptr(), wide(headline).as_ptr(),
+        WS_CHILD | WS_VISIBLE | SS_LEFT,
+        20, 20, 700, 92, h, IDC_STATUS as Hmenu,
+        inst, std::ptr::null_mut(),
+    );
+    if !status.is_null() { SendMessageW(status, 0x0030, font as usize, 1); }
+
+    // ② 详情区：只读多行 EDIT（路径 + 影响说明，内容可能很长，保留滚动条）
     let info = CreateWindowExW(
         WS_EX_CLIENTEDGE, wide("EDIT").as_ptr(), wide(&st.detail).as_ptr(),
         WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-        20, 20, DLG_W - 40, 380, h, IDC_INFO as Hmenu, inst, std::ptr::null_mut(),
+        20, 122, 700, 500, h, IDC_INFO as Hmenu, inst, std::ptr::null_mut(),
     );
     if !info.is_null() { SendMessageW(info, 0x0030, font as usize, 1); }
 
-    // 按钮行：关闭 / 修复 / 移除 / 安装（后者仅当允许改动时启用）
-    let by = 420;
-    let bw = 110;
-    let gap = 12;
-    // 右对齐排布
-    let total = bw * 4 + gap * 3;
-    let mut x = (DLG_W - total) / 2;
-
-    let mut mk = |label: &str, id: i32, enabled: bool, default: bool| {
+    // ③ 按钮：按真实状态显示（未装→[安装][关闭] / 已装可用→[移除][关闭] / 已装失效→[修复][移除][关闭]）
+    let mk = |label: &str, id: i32, enabled: bool, default: bool| {
         let c = CreateWindowExW(
             0, wide("BUTTON").as_ptr(), wide(label).as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP
                 | if default { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON },
-            x, by, bw, 34, h, id as Hmenu, inst, std::ptr::null_mut(),
+            0, 0, 112, 34, h, id as Hmenu, inst, std::ptr::null_mut(),
         );
         if !c.is_null() {
             SendMessageW(c, 0x0030, font as usize, 1);
             if !enabled { EnableWindow(c, 0); }
         }
-        x += bw + gap;
         c
     };
-
-    // 按钮按真实状态显示（不再一律禁用）：
-    //   未装          → [安装] [关闭]
-    //   已装且可用    → [移除] [关闭]
-    //   已装但失效    → [修复] [移除] [关闭]
-    // 说明：官方把「修复」映射到同一个 install 操作，只是文案不同。
     if !st.state.managed {
         mk("安装", IDC_BTN_INSTALL, true, false);
     } else if st.state.available {
@@ -380,6 +470,9 @@ unsafe fn build(h: Hwnd, st: &DlgState) {
         mk("移除", IDC_BTN_REMOVE, true, false);
     }
     mk("关闭", IDC_BTN_CLOSE, true, true);
+
+    // 位置统一交给 layout（初始尺寸与后续缩放走同一套算法）
+    layout(h);
 }
 
 fn make_font() -> *mut c_void {
@@ -417,6 +510,19 @@ unsafe extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isi
             let p = cs.create_params as *mut DlgState;
             SetWindowLongPtrW(h, GWLP_USERDATA, p as isize);
             if let Some(st) = p.as_ref() { build(h, st); }
+            0
+        }
+        WM_SIZE => {
+            // 【D4】窗口尺寸变化（拖边框/最大化）时重排。
+            // 没有这一条的话，layout 只在 WM_CREATE 跑一次，
+            // 那时窗口还没最终定位，按钮会按错的客户区高度摆放（实测溢出到屏幕外）。
+            //
+            // 防护：WM_CREATE 期间也会收到 WM_SIZE，此时 build() 还没跑完、
+            // 控件都还不存在。用 GWLP_USERDATA 是否已设置来判断「窗口已初始化」，
+            // 没设置就直接跳过（layout 里 GetDlgItem 会拿到空句柄，但那是无谓开销）。
+            if GetWindowLongPtrW(h, GWLP_USERDATA) != 0 {
+                layout(h);
+            }
             0
         }
         WM_COMMAND => {

@@ -552,4 +552,7 @@ module.exports = {
   spawnKernel, probeHttp, waitForReady, ensureKernel, killTree,
   // 以下为可测试的纯函数/锁（P3）：导出给 node:test 用，不改变运行时行为
   canBindPort, pickPort, acquireKernelLock, isNodeAlive,
+  // 【D2】导出停止函数，供「核已死时不鞭尸」的回归测试直接断言，
+  // 不必跑完整个冷启动（黑盒 8-11 秒，测试里太慢且不稳定）。
+  stopKernelOnPort,
 };
