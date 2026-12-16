@@ -65,6 +65,7 @@ const IDC_ACT_CLOSE_SELF: i32 = 6011;   // 关闭调试后台（本进程）
 // 【P1】检查程序自身更新（与 6004 的"检查内核更新"不同）
 const IDC_ACT_SELF_UPDATE: i32 = 6012;
 const IDC_ACT_MIGRATE: i32 = 6013;   // 【C3】一键便携化（迁移会话/工作区到 data/）
+const IDC_ACT_REPAIR: i32 = 6014;    // 【C4】会话日志修复（扫描+修复 seq 撞车）
 const CHILD_LOG: i32 = 2002;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 // EDIT 多行只读 + 垂直滚动（阶段 1 的日志区）
@@ -1396,6 +1397,7 @@ pub fn ask_keyword_confirm(body: &str, keyword: &str) -> bool {
         "ENV" => "确认修改环境变量",
         "DELETE" => "确认删除",
         "MIGRATE" => "确认便携化迁移",
+        "REPAIR" => "确认修复会话日志",
         _ => "请确认操作",
     };
     let spec = crate::confirm::ConfirmSpec {
@@ -2004,8 +2006,11 @@ unsafe fn relayout(h: Hwnd, w: i32, ht: i32) {
     place(IDC_ACT_SELF_UPDATE, cx, y4, col_w, 32);
     place(IDC_ACT_CLOSE_SELF, cx + col_w + 12, y4, col_w, 32);
     place(IDC_ACT_MIGRATE, cx + (col_w + 12) * 2, y4, col_w, 32);
+    // 【C4】第 5 行：会话修复
+    let y5 = cy + 216;
+    place(IDC_ACT_REPAIR, cx, y5, col_w, 32);
     // 输出区填满剩余高度
-    let out_y = y4 + 40;
+    let out_y = y5 + 40;
     let out_h = (cy + ch - out_y - 8).max(100);
     place(IDC_ACT_OUTPUT, cx, out_y, cw, out_h);
 
@@ -2026,7 +2031,7 @@ fn page_of_control(id: i32) -> Option<i32> {
         CHILD_STATE | IDC_ACT_RESTART | IDC_ACT_OUTPUT
         | IDC_ACT_UPDATE | IDC_ACT_DSHCMD | IDC_ACT_OPENUI | IDC_ACT_ENV
         | IDC_ACT_CLEAN | IDC_ACT_PRUNE | IDC_ACT_HEALTH
-        | IDC_ACT_CLOSE_SELF | IDC_ACT_SELF_UPDATE | IDC_ACT_MIGRATE => Some(TAB_ACTIONS),
+        | IDC_ACT_CLOSE_SELF | IDC_ACT_SELF_UPDATE | IDC_ACT_MIGRATE | IDC_ACT_REPAIR => Some(TAB_ACTIONS),
         _ => None,
     }
 }
@@ -2235,6 +2240,8 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 mk_act_btn("检查程序更新", IDC_ACT_SELF_UPDATE, 22, 268, 220);
                 // 【C3】一键便携化：把别的 DSH 数据目录合并进本项目 data/
                 mk_act_btn("一键便携化…", IDC_ACT_MIGRATE, 486, 268, 180);
+                // 【C4】会话日志修复
+                mk_act_btn("修复会话日志…", IDC_ACT_REPAIR, 22, 308, 220);
 
                 // 操作结果显示区（可滚动，因为 sidecar 输出可能很长）
                 let act_out = CreateWindowExW(
@@ -2746,6 +2753,92 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                         lines
                                     }
                                     Err(e) => format!("❌ 干跑失败：{}", e),
+                                };
+                                ACT_RESULT.lock().unwrap().replace((hwnd_val, r));
+                                PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);
+                            });
+                        }
+                        IDC_ACT_REPAIR => {
+                            // 【C4】会话日志修复：扫描 → 列问题 → 确认 → 修复（自动备份）。
+                            //
+                            // 引擎是 dsh-session-log-repair（MIT）的纯函数库（已 vendor）+ 离线脚本，
+                            // 修复 seq 撞车/撕裂尾记录/llm/retry 字段级损坏。
+                            // 安全：修复前备份（脚本内做）、原子写、修完复验。
+                            set_act_output(h, "正在扫描会话日志…");
+                            let hwnd_val = h as usize;
+                            std::thread::spawn(move || {
+                                let r = match crate::ops_maint::run_repair_sessions(true) {
+                                    Ok(scan) => {
+                                        let total = scan["total"].as_u64().unwrap_or(0);
+                                        let clean = scan["clean"].as_u64().unwrap_or(0);
+                                        let repairable = scan["repairable"].as_u64().unwrap_or(0);
+                                        let failed = scan["failed"].as_u64().unwrap_or(0);
+                                        let mut out = format!(
+                                            "扫描 {} 个会话日志：{} 正常，{} 可修复，{} 失败\n\n",
+                                            total, clean, repairable, failed
+                                        );
+                                        // 列出需要处理的条目
+                                        if let Some(items) = scan["items"].as_array() {
+                                            for it in items {
+                                                let st = it["status"].as_str().unwrap_or("");
+                                                if st == "clean" { continue; }
+                                                let f = it["file"].as_str().unwrap_or("");
+                                                let short = f.rsplit(['/', '\\']).next().unwrap_or(f);
+                                                let parent = std::path::Path::new(f)
+                                                    .parent()
+                                                    .and_then(|p| p.parent())
+                                                    .and_then(|p| p.file_name())
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or("");
+                                                out.push_str(&format!("  [{}] {}/{}\n", st, parent, short));
+                                            }
+                                        }
+                                        if repairable > 0 {
+                                            out.push_str(&format!(
+                                                "\n准备修复 {} 个会话（修复前会自动备份到 _bak/session-repair/<时间戳>/）。\n",
+                                                repairable
+                                            ));
+                                            let ok = ask_keyword_confirm(
+                                                &format!(
+                                                    "将修复 {} 个损坏的会话日志。\n\n\
+                                                     · 修复 seq 撞车/撕裂尾记录/llm-retry 语义\n\
+                                                     · 修复前自动备份到 _bak/session-repair/\n\
+                                                     · 不可修的（真缺行等）会原样跳过，不猜\n\n\
+                                                     请输入 REPAIR 确认。",
+                                                    repairable
+                                                ),
+                                                "REPAIR",
+                                            );
+                                            if !ok {
+                                                out.push_str("\n已取消修复（仅扫描，未改任何文件）。");
+                                                out
+                                            } else {
+                                                out.push_str("\n正在修复…\n");
+                                                match crate::ops_maint::run_repair_sessions(false) {
+                                                    Ok(done) => {
+                                                        let bak = done["backupDir"].as_str().unwrap_or("");
+                                                        let repaired = done["clean"].as_u64().unwrap_or(0);
+                                                        let still = done["failed"].as_u64().unwrap_or(0);
+                                                        out.push_str(&format!(
+                                                            "\n✅ 修复完成：{} 个会话已处理，{} 个无法修复（需人工处理）\n备份目录：{}\n\n请重启 DSH 后重新打开会话。",
+                                                            repaired, still, bak
+                                                        ));
+                                                    }
+                                                    Err(e) => {
+                                                        out.push_str(&format!("\n❌ 修复失败：{}", e));
+                                                    }
+                                                }
+                                                out
+                                            }
+                                        } else if failed > 0 {
+                                            out.push_str("\n没有可自动修复的会话；有无法修复的项，见上方清单。");
+                                            out
+                                        } else {
+                                            out.push_str("\n✅ 所有会话日志正常，无需修复。");
+                                            out
+                                        }
+                                    }
+                                    Err(e) => format!("❌ 扫描失败：{}", e),
                                 };
                                 ACT_RESULT.lock().unwrap().replace((hwnd_val, r));
                                 PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);

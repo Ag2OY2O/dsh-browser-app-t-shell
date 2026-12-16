@@ -385,4 +385,54 @@ pub fn run_migrate(dry: bool, source: Option<&str>) -> Result<serde_json::Value,
     }
     Ok(v)
 }
+
+/// 【C4】调用 tools/repair-sessions.js，扫描/修复会话日志（seq 撞车、撕裂尾、retry 语义）。
+///
+/// dry=true 只扫描（列出问题）；dry=false 执行修复（脚本会先备份再写）。
+pub fn run_repair_sessions(dry: bool) -> Result<serde_json::Value, String> {
+    use std::process::Command;
+
+    let entry = project_root().join("tools/repair-sessions.js");
+    if !entry.exists() {
+        return Err(format!("找不到脚本：{}", entry.display()));
+    }
+
+    let mut cmd = Command::new("node");
+    cmd.arg(&entry);
+    if !dry {
+        cmd.arg("--apply");
+    }
+    cmd.arg("--json");
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let out = cmd.output().map_err(|e| crate::node_check::node_error_hint(&e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    // --json 模式输出整段 JSON：取第一个 '{' 到末尾
+    let start = stdout.find('{').ok_or_else(|| {
+        format!(
+            "脚本没有返回 JSON。\n退出码：{:?}\nstderr：\n{}",
+            out.status.code(),
+            stderr.chars().take(500).collect::<String>()
+        )
+    })?;
+    let v: serde_json::Value = serde_json::from_str(&stdout[start..]).map_err(|e| {
+        format!(
+            "JSON 解析失败：{}\n原文：{}",
+            e,
+            &stdout[start..].chars().take(300).collect::<String>()
+        )
+    })?;
+    if v["ok"].as_bool() != Some(true) {
+        return Err(v["error"].as_str().unwrap_or("未知错误").to_string());
+    }
+    Ok(v)
+}
 
