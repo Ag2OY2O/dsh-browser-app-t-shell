@@ -580,6 +580,50 @@ fn opening_flag() -> &'static Arc<Mutex<bool>> {
     OPENING.get_or_init(|| Arc::new(Mutex::new(false)))
 }
 
+// ============ 【D3-ocr 修复】拉内核防连点 ============
+//
+// 【为什么需要独立于 OpeningGuard】OpeningGuard 只保护 show_or_open_dsh（开窗那一步）。
+// 而「内核死了 → 重新拉起」是一个 8-11 秒的黑盒过程，发生在开窗**之前**：
+//   resolve_dsh_url -> spawn_sidecar_until_ready -> show_or_open_dsh
+// 内核挂着的时候用户连点托盘/菜单，每次点击都会：
+//   ① spawn 一个新的 node sidecar.js 进程（多个 sidecar 抢同一把文件锁）
+//   ② 起一个新线程，几个线程一起写 tray_state、一起尝试开窗
+// ocr 审核判定为 high：这是真实的并发缺陷，不是理论风险。
+//
+// 解法：整个 revive 路径用一个 in-flight 标志包住，并发点击直接放弃（而不是排队等 11 秒）。
+// 用 RAII，理由与 OpeningGuard 完全相同 —— 任何提前 return / panic 都不能把锁留成永真。
+struct ReviveGuard {
+    flag: Arc<Mutex<bool>>,
+}
+
+impl ReviveGuard {
+    /// 占位成功返回 guard；已有 revive 正在跑则返回 None。
+    fn acquire() -> Option<Self> {
+        let flag = revive_flag().clone();
+        {
+            let mut f = flag.lock().unwrap();
+            if *f { return None; }
+            *f = true;
+        }
+        Some(Self { flag })
+    }
+}
+
+impl Drop for ReviveGuard {
+    fn drop(&mut self) {
+        match self.flag.lock() {
+            Ok(mut g) => *g = false,
+            Err(poisoned) => *poisoned.into_inner() = false,
+        }
+    }
+}
+
+static REVIVING: std::sync::OnceLock<Arc<Mutex<bool>>> = std::sync::OnceLock::new();
+
+fn revive_flag() -> &'static Arc<Mutex<bool>> {
+    REVIVING.get_or_init(|| Arc::new(Mutex::new(false)))
+}
+
 // ============ 句柄持久化 ============
 // 【为什么记句柄】实测（2026-11-17）：
 //   · 关掉一个窗口不会改变其它窗口的句柄（B 原/现句柄一致）
@@ -1098,7 +1142,16 @@ fn resolve_dsh_url(tray_state: &Arc<Mutex<Option<String>>>) -> Result<String, St
     if let Some(u) = cached.filter(|u| url_alive(u)) {
         return Ok(u);
     }
-    // ③ 两条都不通 → 内核确实不在了，重新拉 sidecar
+    // ③ 两条都不通 → 内核确实不在了，重新拉 sidecar。
+    //
+    // 【D3-ocr 修复】这里必须防连点：冷启动 8-11 秒，期间用户每点一次托盘/菜单
+    // 都会走到这行。没有 guard 的话，每次点击都 spawn 一个新的 node sidecar.js
+    // （多个进程抢同一把文件锁）+ 一个线程，一起写 tray_state、一起开窗。
+    // 占不到位说明别人正在拉 —— 直接告诉调用方"正在拉"，不要再拉第二个。
+    let Some(_revive_guard) = ReviveGuard::acquire() else {
+        debugger::log_line("[shell] 已有一次「拉起内核」在进行中，忽略本次重复请求");
+        return Err("内核正在重新拉起中，请稍候几秒。".to_string());
+    };
     debugger::log_line("[shell] 内核不在运行，重新拉起 sidecar");
     let (text, _err, early) = debugger::spawn_sidecar_until_ready(false)?;
     match first_ready_url(&text) {
@@ -2050,6 +2103,41 @@ fn main() {
         // 关 DSH 窗口 = 关 Tabbit 那个窗口，程序进程与内核继续存活 → 点托盘可重新唤起。
         .run(tauri::generate_context!())
         .expect("error while running DSH-Local-Shell");
+}
+
+/// 【D3-ocr 修复】防连点的行为测试。
+/// 必须固定用同一个全局 flag，所以测试串行跑（每个测试开始前先释放）。
+#[cfg(test)]
+mod revive_guard_tests {
+    use super::ReviveGuard;
+
+    /// 两个测试共用一个全局 flag，cargo test 默认多线程并行会互相踩，
+    /// 用一把测试锁把它们串起来（锁本身不参与被测逻辑）。
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 第一个占位成功后，第二个 acquire 必须失败（并发点击被合并）。
+    #[test]
+    fn 并发第二次占位失败() {
+        let _s = serial();
+        let _first = ReviveGuard::acquire().expect("第一次占位应成功");
+        assert!(ReviveGuard::acquire().is_none(), "已有 revive 在跑时，第二次应返回 None");
+        // _first 在这里 drop → 自动释放
+    }
+
+    /// guard 被 drop 后标记必须清掉，下一次要能正常占位（不能留成永真）。
+    #[test]
+    fn drop后可以再次占位() {
+        let _s = serial();
+        {
+            let _g = ReviveGuard::acquire().expect("第一次占位应成功");
+        }
+        // guard 已 drop，标记应为 false
+        assert!(ReviveGuard::acquire().is_some(), "drop 后应能再次占位");
+    }
 }
 
 #[cfg(test)]
