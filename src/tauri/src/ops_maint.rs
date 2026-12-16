@@ -332,4 +332,57 @@ pub fn run_prune_sessions(dry: bool, ids: &[String]) -> Result<serde_json::Value
     }
     Ok(v)
 }
+
+/// 【C3】调用 tools/migrate-sessions.js，把 DSH 数据目录迁移/合并进本项目 data/。
+///
+/// dry=true 只干跑（列计划，不动任何东西）；dry=false 真执行。
+/// source 为 None 时脚本默认官方 ~/.dsh。
+pub fn run_migrate(dry: bool, source: Option<&str>) -> Result<serde_json::Value, String> {
+    use std::process::Command;
+
+    let entry = project_root().join("tools/migrate-sessions.js");
+    if !entry.exists() {
+        return Err(format!("找不到脚本：{}", entry.display()));
+    }
+
+    let mut cmd = Command::new("node");
+    cmd.arg(&entry);
+    if !dry {
+        cmd.arg("--apply");
+    }
+    if let Some(s) = source {
+        if !s.trim().is_empty() {
+            cmd.arg("--source").arg(s);
+        }
+    }
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+
+    let out = cmd.output().map_err(|e| crate::node_check::node_error_hint(&e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    let line = stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with('{'))
+        .ok_or_else(|| {
+            format!(
+                "脚本没有返回 JSON。\n退出码：{:?}\nstderr：\n{}",
+                out.status.code(),
+                stderr.chars().take(500).collect::<String>()
+            )
+        })?;
+
+    let v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("JSON 解析失败：{}", e))?;
+    if v["ok"].as_bool() != Some(true) {
+        return Err(v["error"].as_str().unwrap_or("未知错误").to_string());
+    }
+    Ok(v)
+}
 

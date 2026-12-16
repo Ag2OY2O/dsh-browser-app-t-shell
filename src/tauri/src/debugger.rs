@@ -64,6 +64,7 @@ const IDC_ACT_HEALTH: i32 = 6010;
 const IDC_ACT_CLOSE_SELF: i32 = 6011;   // 关闭调试后台（本进程）
 // 【P1】检查程序自身更新（与 6004 的"检查内核更新"不同）
 const IDC_ACT_SELF_UPDATE: i32 = 6012;
+const IDC_ACT_MIGRATE: i32 = 6013;   // 【C3】一键便携化（迁移会话/工作区到 data/）
 const CHILD_LOG: i32 = 2002;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 // EDIT 多行只读 + 垂直滚动（阶段 1 的日志区）
@@ -1394,6 +1395,7 @@ pub fn ask_keyword_confirm(body: &str, keyword: &str) -> bool {
         "SHELL" => "确认重启程序",
         "ENV" => "确认修改环境变量",
         "DELETE" => "确认删除",
+        "MIGRATE" => "确认便携化迁移",
         _ => "请确认操作",
     };
     let spec = crate::confirm::ConfirmSpec {
@@ -2001,6 +2003,7 @@ unsafe fn relayout(h: Hwnd, w: i32, ht: i32) {
     let y4 = cy + 176;
     place(IDC_ACT_SELF_UPDATE, cx, y4, col_w, 32);
     place(IDC_ACT_CLOSE_SELF, cx + col_w + 12, y4, col_w, 32);
+    place(IDC_ACT_MIGRATE, cx + (col_w + 12) * 2, y4, col_w, 32);
     // 输出区填满剩余高度
     let out_y = y4 + 40;
     let out_h = (cy + ch - out_y - 8).max(100);
@@ -2023,7 +2026,7 @@ fn page_of_control(id: i32) -> Option<i32> {
         CHILD_STATE | IDC_ACT_RESTART | IDC_ACT_OUTPUT
         | IDC_ACT_UPDATE | IDC_ACT_DSHCMD | IDC_ACT_OPENUI | IDC_ACT_ENV
         | IDC_ACT_CLEAN | IDC_ACT_PRUNE | IDC_ACT_HEALTH
-        | IDC_ACT_CLOSE_SELF | IDC_ACT_SELF_UPDATE => Some(TAB_ACTIONS),
+        | IDC_ACT_CLOSE_SELF | IDC_ACT_SELF_UPDATE | IDC_ACT_MIGRATE => Some(TAB_ACTIONS),
         _ => None,
     }
 }
@@ -2230,6 +2233,8 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 // 【审核修复】原来写 y=176，与第 3 行（184..216）重叠；
                 // relayout 只在 WM_SIZE 时跑，初始位置就是用户看到的样子。改到第 5 行 y=268。
                 mk_act_btn("检查程序更新", IDC_ACT_SELF_UPDATE, 22, 268, 220);
+                // 【C3】一键便携化：把别的 DSH 数据目录合并进本项目 data/
+                mk_act_btn("一键便携化…", IDC_ACT_MIGRATE, 486, 268, 180);
 
                 // 操作结果显示区（可滚动，因为 sidecar 输出可能很长）
                 let act_out = CreateWindowExW(
@@ -2685,6 +2690,66 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                     set_act_output(h, &format!("❌ 读取空会话清单失败：\n{}", e))
                                 }
                             }
+                        }
+                        IDC_ACT_MIGRATE => {
+                            // 【C3】一键便携化：把其他 DSH 数据目录的会话/工作区合并进本项目 data/。
+                            // 高危操作（会改 workspace.json 的 path、搬会话目录）：
+                            //   说明 → 关键词确认 → 干跑展示计划 → 执行 → 报告结果。
+                            // 源目录：默认官方桌面端 ~/.dsh；也支持用户指定任意符合 DSH 结构的目录。
+                            let body = "把 DSH 数据目录的会话与工作区合并进本项目 data/。\n\n\
+                                 · 默认迁移官方桌面端（~/.dsh）；也支持任意含 storages/workspace.json\n\
+                                   或 sessions/ 的数据目录\n\
+                                 · 工作区会改指到 data/workspaces/<标题>，会话目录同步改名\n\
+                                 · 同名工作区按 id 合并（sessionIds 取并集），不覆盖已有文件\n\
+                                 · 迁移前自动备份 workspace.json 到 _bak/migrate-<时间戳>/\n\
+                                 · 源目录只读，绝不修改\n\n\
+                                 这是不可逆操作（有备份可回滚）。继续请输入 MIGRATE。";
+                            if !ask_keyword_confirm(body, "MIGRATE") {
+                                set_act_output(h, "已取消便携化迁移。");
+                                return 0;
+                            }
+                            set_act_output(h, "正在检查数据源…（干跑，不改任何东西）");
+                            let hwnd_val = h as usize;
+                            std::thread::spawn(move || {
+                                let r = match crate::ops_maint::run_migrate(true, None) {
+                                    Ok(plan) => {
+                                        // 先展示干跑计划
+                                        let ws = plan["workspaces"].as_array().cloned().unwrap_or_default();
+                                        let mut lines = String::new();
+                                        lines.push_str(&format!(
+                                            "【将迁移 {} 个工作区】\n源：{}\n目标：{}\n\n",
+                                            ws.len(),
+                                            plan["source"].as_str().unwrap_or(""),
+                                            plan["data"].as_str().unwrap_or(""),
+                                        ));
+                                        for w in &ws {
+                                            let kind = w["kind"].as_str().unwrap_or("");
+                                            let title = w["title"].as_str().unwrap_or("");
+                                            let added = w["added"].as_u64().unwrap_or(0);
+                                            lines.push_str(&format!(
+                                                "  [{}] {}  +{} 个会话\n",
+                                                kind, title, added
+                                            ));
+                                        }
+                                        lines.push_str("\n开始执行…\n");
+                                        // 真正执行
+                                        match crate::ops_maint::run_migrate(false, None) {
+                                            Ok(done) => {
+                                                let bak = done["backup"].as_str().unwrap_or("(无)");
+                                                lines.push_str(&format!("\n✅ 迁移完成\n备份：{}\n", bak));
+                                                lines.push_str("\n请重启 DSH 让工作区与会话重新加载。");
+                                            }
+                                            Err(e) => {
+                                                lines.push_str(&format!("\n❌ 迁移失败：{}\n\n已回滚到迁移前状态（见上面的备份）。", e));
+                                            }
+                                        }
+                                        lines
+                                    }
+                                    Err(e) => format!("❌ 干跑失败：{}", e),
+                                };
+                                ACT_RESULT.lock().unwrap().replace((hwnd_val, r));
+                                PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);
+                            });
                         }
                         IDC_ACT_CLOSE_SELF => {
                             // 与托盘「关闭调试后台」同一行为：结束本调试进程。
