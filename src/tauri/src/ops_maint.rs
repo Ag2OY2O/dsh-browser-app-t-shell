@@ -367,19 +367,24 @@ pub fn run_migrate(dry: bool, source: Option<&str>) -> Result<serde_json::Value,
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    let line = stdout
-        .lines()
-        .find(|l| l.trim_start().starts_with('{'))
-        .ok_or_else(|| {
-            format!(
-                "脚本没有返回 JSON。\n退出码：{:?}\nstderr：\n{}",
-                out.status.code(),
-                stderr.chars().take(500).collect::<String>()
-            )
-        })?;
+    // 【修 critical】migrate-sessions.js 输出的是 pretty 多行 JSON（JSON.stringify(..., null, 2)），
+    // 以前取「第一行以 { 开头」只会拿到单独一个 "{" 行 -> serde_json 永远 EOF 解析失败，
+    // 整个 C3 迁移功能在程序里根本跑不通。改为从第一个 '{' 截到末尾（与 run_repair_sessions 一致）。
+    let start = stdout.find('{').ok_or_else(|| {
+        format!(
+            "脚本没有返回 JSON。\n退出码：{:?}\nstderr：\n{}",
+            out.status.code(),
+            stderr.chars().take(500).collect::<String>()
+        )
+    })?;
 
-    let v: serde_json::Value =
-        serde_json::from_str(line).map_err(|e| format!("JSON 解析失败：{}", e))?;
+    let v: serde_json::Value = serde_json::from_str(&stdout[start..]).map_err(|e| {
+        format!(
+            "JSON 解析失败：{}\n原文：{}",
+            e,
+            &stdout[start..].chars().take(300).collect::<String>()
+        )
+    })?;
     if v["ok"].as_bool() != Some(true) {
         return Err(v["error"].as_str().unwrap_or("未知错误").to_string());
     }

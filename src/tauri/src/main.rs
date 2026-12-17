@@ -1403,6 +1403,19 @@ fn main() {
         std::process::exit(0);
     }
 
+    // 【C3 测试钩子】--check-migrate：干跑一次迁移并打印解析结果。
+    // 专为验证「migrate-sessions.js 输出多行 JSON」的解析路径（修前永远 EOF 失败）。
+    if std::env::args().nth(1).as_deref() == Some("--check-migrate") {
+        match crate::ops_maint::run_migrate(true, None) {
+            Ok(v) => println!(
+                "OK workspaces={}",
+                v["workspaces"].as_array().map(|a| a.len()).unwrap_or(0)
+            ),
+            Err(e) => println!("ERR {}", e.chars().take(300).collect::<String>()),
+        }
+        std::process::exit(0);
+    }
+
     if std::env::args().nth(1).as_deref() == Some("--open-ui") {
         let tray_state: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let result = match resolve_dsh_url(&tray_state) {

@@ -324,6 +324,10 @@ for (const ap of agentsPlans) {
 // 3.3c 拷工作区自带的 AGENTS.md（目标已有则跳过）
 for (const wa of workspaceAgentsPlan) {
   if (wa.status !== "copy") continue;
+  // 【ocr medium 修复】计划阶段查过一次，执行阶段必须再查一次：
+  // 计划与执行之间会拷会话/projcache/插件数据，目标可能已被写入；
+  // 只在计划时判断，「目标已有则不覆盖」的保护就会在执行期失效。
+  if (fs.existsSync(wa.to)) continue;
   fs.mkdirSync(path.dirname(wa.to), { recursive: true });
   if (fs.existsSync(wa.from)) fs.copyFileSync(wa.from, wa.to);
 }

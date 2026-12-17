@@ -92,6 +92,8 @@ const WM_APP_WS_SELCHANGED: u32 = 0x8000 + 7;
 const WM_APP_ACT_DONE: u32 = 0x8000 + 8;
 // 检查完有新版本 → 回 UI 线程弹安装确认（后台线程不能直接弹模态框）
 const WM_APP_UPDATE_ASK: u32 = 0x8000 + 9;
+// 【C4-ocr 修复】扫描完会话日志 → 回 UI 线程弹关键词确认（后台线程不能弹模态框）
+const WM_APP_REPAIR_ASK: u32 = 0x8000 + 11;
 
 // ===== 阶段 2：工作区检查列表（Win32 LISTVIEW）=====
 const WS_TABSTOP: u32 = 0x0001_0000;
@@ -1105,6 +1107,10 @@ static ACT_RESULT: std::sync::Mutex<Option<(usize, String)>> = std::sync::Mutex:
 
 /// 待确认的更新：(窗口句柄, 目标版本, 询问文案)
 static WS_PENDING_UPDATE: std::sync::Mutex<Option<(usize, String, String)>> =
+    std::sync::Mutex::new(None);
+
+/// 待确认的会话修复：(窗口句柄, 扫描报告文本, 可修复数)
+static WS_PENDING_REPAIR: std::sync::Mutex<Option<(usize, String, u64)>> =
     std::sync::Mutex::new(None);
 
 /// 【D1 触发点 1】打开「管理 dsh 命令」前先查死链。
@@ -2334,6 +2340,55 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 }
                 0
             }
+            WM_APP_REPAIR_ASK => {
+                // 【C4-ocr 修复】会话日志扫描完成 → 在 UI 线程弹关键词确认。
+                // 为什么不能在后台线程弹：confirm 是模态对话框，后台线程弹绑不到父窗口、
+                // 抢不到前台焦点，窗口还能被继续点（WM_APP_UPDATE_ASK 旁的注释已写明这条铁律）。
+                let pending = WS_PENDING_REPAIR.lock().unwrap().take();
+                if let Some((_hv, scan_text, repairable)) = pending {
+                    set_act_output(h, &scan_text);
+                    if repairable > 0 {
+                        let ok = ask_keyword_confirm(
+                            &format!(
+                                "将修复 {} 个损坏的会话日志。\n\n\
+                                 · 修复 seq 撞车/撕裂尾记录/llm-retry 语义\n\
+                                 · 修复前自动备份到 _bak/session-repair/\n\
+                                 · 不可修的（真缺行等）会原样跳过，不猜\n\n\
+                                 请输入 REPAIR 确认。",
+                                repairable
+                            ),
+                            "REPAIR",
+                        );
+                        if !ok {
+                            set_act_output(
+                                h,
+                                &format!("{}\n已取消修复（仅扫描，未改任何文件）。", scan_text),
+                            );
+                        } else {
+                            set_act_output(h, &format!("{}\n正在修复…\n", scan_text));
+                            let hwnd_val = h as usize;
+                            std::thread::spawn(move || {
+                                let r = match crate::ops_maint::run_repair_sessions(false) {
+                                    Ok(done) => {
+                                        let bak = done["backupDir"].as_str().unwrap_or("");
+                                        // 本次修复数 = repairable/repaired（clean 含原本就正常的）
+                                        let repaired = done["repairable"].as_u64().unwrap_or(0);
+                                        let still = done["failed"].as_u64().unwrap_or(0);
+                                        format!(
+                                            "✅ 修复完成：{} 个会话已处理，{} 个无法修复（需人工处理）\n备份目录：{}\n\n请重启 DSH 后重新打开会话。",
+                                            repaired, still, bak
+                                        )
+                                    }
+                                    Err(e) => format!("❌ 修复失败：{}", e),
+                                };
+                                ACT_RESULT.lock().unwrap().replace((hwnd_val, r));
+                                PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);
+                            });
+                        }
+                    }
+                }
+                0
+            }
             WM_APP_ACT_DONE => {
                 // 【A6-6】内核操作完成：把结果写进输出区
                 if let Some((_hv, text)) = ACT_RESULT.lock().unwrap().take() {
@@ -2759,15 +2814,19 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                             });
                         }
                         IDC_ACT_REPAIR => {
-                            // 【C4】会话日志修复：扫描 → 列问题 → 确认 → 修复（自动备份）。
+                            // 【C4】会话日志修复：后台扫描 → 回 UI 线程关键词确认 → 后台执行。
                             //
                             // 引擎是 dsh-session-log-repair（MIT）的纯函数库（已 vendor）+ 离线脚本，
                             // 修复 seq 撞车/撕裂尾记录/llm/retry 字段级损坏。
                             // 安全：修复前备份（脚本内做）、原子写、修完复验。
+                            //
+                            // 【ocr high 修复】确认框不能在后台线程弹（模态框绑不到父窗口、抢不到前台焦点，
+                            // 用户还能继续点主窗口）。这里只做扫描，结果存进 WS_PENDING_REPAIR，
+                            // PostMessage 回 UI 线程由 WM_APP_REPAIR_ASK 弹确认，确认后再开线程修复。
                             set_act_output(h, "正在扫描会话日志…");
                             let hwnd_val = h as usize;
                             std::thread::spawn(move || {
-                                let r = match crate::ops_maint::run_repair_sessions(true) {
+                                match crate::ops_maint::run_repair_sessions(true) {
                                     Ok(scan) => {
                                         let total = scan["total"].as_u64().unwrap_or(0);
                                         let clean = scan["clean"].as_u64().unwrap_or(0);
@@ -2798,51 +2857,20 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                                 "\n准备修复 {} 个会话（修复前会自动备份到 _bak/session-repair/<时间戳>/）。\n",
                                                 repairable
                                             ));
-                                            let ok = ask_keyword_confirm(
-                                                &format!(
-                                                    "将修复 {} 个损坏的会话日志。\n\n\
-                                                     · 修复 seq 撞车/撕裂尾记录/llm-retry 语义\n\
-                                                     · 修复前自动备份到 _bak/session-repair/\n\
-                                                     · 不可修的（真缺行等）会原样跳过，不猜\n\n\
-                                                     请输入 REPAIR 确认。",
-                                                    repairable
-                                                ),
-                                                "REPAIR",
-                                            );
-                                            if !ok {
-                                                out.push_str("\n已取消修复（仅扫描，未改任何文件）。");
-                                                out
-                                            } else {
-                                                out.push_str("\n正在修复…\n");
-                                                match crate::ops_maint::run_repair_sessions(false) {
-                                                    Ok(done) => {
-                                                        let bak = done["backupDir"].as_str().unwrap_or("");
-                                                        // 本次修复数 = repairable/repaired（不是 clean：clean 含原本就正常的）
-                                                        let repaired = done["repairable"].as_u64().unwrap_or(0);
-                                                        let still = done["failed"].as_u64().unwrap_or(0);
-                                                        out.push_str(&format!(
-                                                            "\n✅ 修复完成：{} 个会话已处理，{} 个无法修复（需人工处理）\n备份目录：{}\n\n请重启 DSH 后重新打开会话。",
-                                                            repaired, still, bak
-                                                        ));
-                                                    }
-                                                    Err(e) => {
-                                                        out.push_str(&format!("\n❌ 修复失败：{}", e));
-                                                    }
-                                                }
-                                                out
-                                            }
                                         } else if failed > 0 {
                                             out.push_str("\n没有可自动修复的会话；有无法修复的项，见上方清单。");
-                                            out
                                         } else {
                                             out.push_str("\n✅ 所有会话日志正常，无需修复。");
-                                            out
                                         }
+                                        WS_PENDING_REPAIR.lock().unwrap().replace((hwnd_val, out, repairable));
+                                        PostMessageW(hwnd_val as Hwnd, WM_APP_REPAIR_ASK, 0, 0);
                                     }
-                                    Err(e) => format!("❌ 扫描失败：{}", e),
-                                };
-                                ACT_RESULT.lock().unwrap().replace((hwnd_val, r));
-                                PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);
+                                    Err(e) => {
+                                        ACT_RESULT.lock().unwrap()
+                                            .replace((hwnd_val, format!("❌ 扫描失败：{}", e)));
+                                        PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);
+                                    }
+                                }
                             });
                         }
                         IDC_ACT_CLOSE_SELF => {
