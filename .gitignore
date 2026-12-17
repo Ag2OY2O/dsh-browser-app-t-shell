@@ -44,6 +44,8 @@ docs/
 *.md
 !README.md
 !CHANGELOG.md
+# vendor 内的 .md 也要入库（比如未来引擎带 LICENSE.md/README.md）
+!src/shell/vendor/**
 
 # ===== 本地启动脚本（开发用，文件名含非 ASCII）=====
 启动壳.bat

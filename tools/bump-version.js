@@ -27,16 +27,23 @@ const args = process.argv.slice(2);
 const DRY = args.includes("--dry");
 const version = args.find(a => !a.startsWith("--"));
 if (!version) fail("缺少版本号参数，例如：node tools/bump-version.js 0.1.1-rc1");
-if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) fail("版本号不符合 semver：" + version);
+// 严格 semver（语义化版本 2.0.0）：不接受前导零（1.2.3-01），允许 +build 元数据。
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+if (!SEMVER.test(version)) fail("版本号不符合 semver：" + version);
 const tag = "v" + version;
 
 function bumpCargoToml(rel) {
   const f = path.join(ROOT, rel);
   if (!fs.existsSync(f)) { console.log("skip (不存在): " + rel); return; }
   const src = fs.readFileSync(f, "utf8");
-  const re = /^version\s*=\s*"[^"]*"/m;
-  if (!re.test(src)) fail(rel + " 中找不到 version = \"...\"");
-  const out = src.replace(re, 'version = "' + version + '"');
+  // 只在 [package] 段里找 version，不能全局匹配第一个 version =（别的段也可能有）
+  const pkgIdx = src.indexOf("[package]");
+  if (pkgIdx < 0) fail(rel + " 中找不到 [package] 段");
+  const head = src.slice(0, pkgIdx);
+  const rest = src.slice(pkgIdx);
+  const m = rest.match(/^version\s*=\s*"[^"]*"/m);
+  if (!m) fail(rel + " 的 [package] 段里找不到 version = \"...\"");
+  const out = head + rest.replace(m[0], 'version = "' + version + '"');
   if (!DRY) fs.writeFileSync(f, out);
   console.log((DRY ? "[dry] " : "✔ ") + rel + " -> " + version);
 }
@@ -47,7 +54,12 @@ bumpCargoToml("src/updater/Cargo.toml");
 {
   const f = path.join(ROOT, "npm/package.json");
   if (fs.existsSync(f)) {
-    const pkg = JSON.parse(fs.readFileSync(f, "utf8"));
+    let pkg;
+    try {
+      pkg = JSON.parse(fs.readFileSync(f, "utf8"));
+    } catch (e) {
+      fail("npm/package.json 解析失败: " + e.message);
+    }
     pkg.version = version;
     if (pkg.dshShell && typeof pkg.dshShell === "object") pkg.dshShell.releaseTag = tag;
     else pkg.dshShell = { releaseTag: tag };
