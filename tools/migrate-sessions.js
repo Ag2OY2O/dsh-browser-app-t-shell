@@ -207,6 +207,18 @@ if (fs.existsSync(srcSessions)) {
   }
 }
 
+// 【2026-12-17】全局 AGENTS.md 也跟着搬：
+// 便携模式下 DSH_HOME=data → 内核只读 <data>/AGENTS.md（以及 agents 根的 data/agents/AGENTS.md），
+// 官方 ~/.dsh/AGENTS.md 不会再被读到。源里若有，目标没有就拷过来；
+// 目标已有则不覆盖（避免冲掉用户自己写的项目全局指令）。
+const agentsPlans = [];
+for (const rel of ["AGENTS.md", path.join("agents", "AGENTS.md")]) {
+  const s = path.join(SOURCE, rel);
+  const d = path.join(DATA, rel);
+  if (!fs.existsSync(s)) continue;
+  agentsPlans.push({ from: rel, to: rel, status: fs.existsSync(d) ? "skip-exists" : "copy" });
+}
+
 // 报告
 const report = {
   ok: true,
@@ -216,6 +228,7 @@ const report = {
   workspaces: wsPlans,
   sessionDirs: sessionDirPlan.map(s => ({ key: s.key, toKey: s.toKey })),
   dirRenames: dirRenames.map(r => ({ from: r.oldKey, to: r.newKey })),
+  agents: agentsPlans,
   warnings: [],
 };
 if (wsPlans.some(p => p.kind === "add") && !fs.existsSync(path.join(DATA, "workspaces"))) {
@@ -275,6 +288,14 @@ if (fs.existsSync(srcCache)) copyDirMerge(srcCache, path.join(DATA, "storages", 
 for (const f of ["schedule.json", "team_rooms.json", "archive_manager_favorites.json", "dsh-image-gen-spend.json"]) {
   const s = path.join(SOURCE, "storages", f), d = path.join(DATA, "storages", f);
   if (fs.existsSync(s) && !fs.existsSync(d)) fs.copyFileSync(s, d);
+}
+
+// 3.3b 拷全局 AGENTS.md（目标已有则跳过）
+for (const ap of agentsPlans) {
+  if (ap.status !== "copy") continue;
+  const s = path.join(SOURCE, ap.from), d = path.join(DATA, ap.to);
+  fs.mkdirSync(path.dirname(d), { recursive: true });
+  if (fs.existsSync(s)) fs.copyFileSync(s, d);
 }
 
 // 3.4 建工作区目录
