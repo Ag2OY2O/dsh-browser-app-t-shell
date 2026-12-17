@@ -54,13 +54,34 @@ function findLogs(dir, max = 5000) {
     for (const e of ents) {
       if (out.length >= max) return;
       const p = path.join(d, e.name);
-      if (e.isDirectory()) walk(p);
+      if (e.isDirectory()) {
+        // 跳过插件修复时留下的备份目录（<session-id>-repair-backup-<ts>/session.v4.jsonl.zstd）。
+        // 那些是历史备份，不是活的会话日志；扫进来会被误报「可修复」。
+        if (!/-repair-backup-/.test(e.name)) walk(p);
+      }
       // 会话日志名有版本号：session.v4.jsonl.zstd（早期也有 session.jsonl.zstd）
       else if (/^session(\.v\d+)?\.jsonl(\.zstd)?$/.test(e.name)) out.push(p);
     }
   };
   walk(dir);
   return out;
+}
+
+/** 文件是否被别的进程占用（正在写）。写盘前必须查：活写入者不能碰。
+ *
+ * 【注意】这是 best-effort：Windows 下 Node 的 open 默认 share-all，
+ * 未必能抓出所有占用；真正的强保护是「修完再校验 + 备份可回滚」。
+ */
+function isFileBusy(file) {
+  try {
+    const fd = fs.openSync(file, "r+");
+    fs.closeSync(fd);
+    return false;
+  } catch (e) {
+    const c = e && e.code;
+    if (c === "EBUSY" || c === "EPERM" || c === "EACCES") return true;
+    return false;
+  }
 }
 
 /** 调 vendor 脚本跑单个日志；返回解析后的结果。
@@ -70,6 +91,10 @@ function findLogs(dir, max = 5000) {
  * 所以必须同时看 stdout 文本，不能只靠 JSON.parse。
  */
 function runOne(file, apply, backupDir) {
+  if (apply && isFileBusy(file)) {
+    return { file, code: 0, stdout: "", stderr: "", parsed: null, status: "busy",
+      detail: "文件正被占用（可能 DSH 正在写），已跳过" };
+  }
   const args = [SCRIPT, "--file", file, "--json"];
   if (apply) args.push("--apply", "--backup-dir", backupDir);
   const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 120000 });
@@ -99,13 +124,17 @@ const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const backupDir = path.join(BACKUP_BASE, stamp);
 
 const results = [];
-for (const f of files) {
-  results.push(runOne(f, APPLY, backupDir));
-}
+files.forEach((f, i) => {
+  // 每个日志一个独立备份子目录 —— vendor 按 basename(logPath) 写备份，
+  // 所有日志都叫 session.v4.jsonl.zstd，共用目录会互相覆盖。
+  const sid = path.basename(path.dirname(f)) || "session";
+  const subDir = path.join(backupDir, String(i) + "-" + sid);
+  results.push(runOne(f, APPLY, subDir));
+});
 
 const clean = results.filter(r => r.status === "clean");
 const repairable = results.filter(r => r.status === "repairable" || r.status === "repaired");
-const failed = results.filter(r => r.status === "refused" || r.status === "error");
+const failed = results.filter(r => r.status === "refused" || r.status === "error" || r.status === "busy");
 
 const summary = {
   ok: true,
@@ -120,7 +149,7 @@ const summary = {
     file: r.file,
     code: r.code,
     status: r.status,
-    detail: r.status === "clean" ? "" : (r.stderr || r.stdout || "").slice(0, 300),
+    detail: r.status === "clean" ? "" : (r.detail || r.stderr || r.stdout || "").slice(0, 300),
     ...(r.parsed ? { report: r.parsed } : {}),
   })),
 };

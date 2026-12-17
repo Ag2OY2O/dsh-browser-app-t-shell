@@ -2817,7 +2817,8 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                                 match crate::ops_maint::run_repair_sessions(false) {
                                                     Ok(done) => {
                                                         let bak = done["backupDir"].as_str().unwrap_or("");
-                                                        let repaired = done["clean"].as_u64().unwrap_or(0);
+                                                        // 本次修复数 = repairable/repaired（不是 clean：clean 含原本就正常的）
+                                                        let repaired = done["repairable"].as_u64().unwrap_or(0);
                                                         let still = done["failed"].as_u64().unwrap_or(0);
                                                         out.push_str(&format!(
                                                             "\n✅ 修复完成：{} 个会话已处理，{} 个无法修复（需人工处理）\n备份目录：{}\n\n请重启 DSH 后重新打开会话。",
