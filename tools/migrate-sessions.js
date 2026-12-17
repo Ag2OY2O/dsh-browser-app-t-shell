@@ -112,6 +112,17 @@ if (!dstWs.tables.workspaces) dstWs.tables.workspaces = {};
 if (!dstWs.global) dstWs.global = { workspaceIds: [] };
 if (!Array.isArray(dstWs.global.workspaceIds)) dstWs.global.workspaceIds = [];
 
+// 【修漏点 2026-12-17】归档/置顶的会话标记也要合并。
+// 归档不是移动文件，只是 global.archivedSessionIds 里的 id 列表；
+// 会话文件仍在 sessions/ 下。不合并的话迁移后归档会话会变回「未归档」。
+// pinnedSessionIds 同理（置顶/收藏）。
+for (const field of ["archivedSessionIds", "pinnedSessionIds"]) {
+  const dstSet = new Set(Array.isArray(dstWs.global[field]) ? dstWs.global[field] : []);
+  const srcList = Array.isArray(srcWs?.global?.[field]) ? srcWs.global[field] : [];
+  for (const id of srcList) dstSet.add(id);
+  dstWs.global[field] = [...dstSet];
+}
+
 const srcTables = (srcWs && srcWs.tables && srcWs.tables.workspaces) || {};
 const dstTables = dstWs.tables.workspaces;
 
