@@ -219,6 +219,28 @@ for (const rel of ["AGENTS.md", path.join("agents", "AGENTS.md")]) {
   agentsPlans.push({ from: rel, to: rel, status: fs.existsSync(d) ? "skip-exists" : "copy" });
 }
 
+// 【2026-12-17 用户要求】工作区自己的 AGENTS.md 也跟着工作区走：
+// 迁移把 workspace.json 的 path 改到 data/workspaces/<标题>（新目录是空的），
+// 原工作区目录里的 AGENTS.md 若存在就拷进新目录；不存在就静默跳过。
+// 目标已有 AGENTS.md 则不覆盖（保护用户已写好的）。
+const workspaceAgentsPlan = [];
+for (const m of pathMap) {
+  const dest = path.join(m.to, "AGENTS.md");
+  const candidates = [...new Set([m.from, m.fromSrc].filter(Boolean))];
+  let srcFound = null;
+  for (const c of candidates) {
+    const sf = path.join(c, "AGENTS.md");
+    if (fs.existsSync(sf)) { srcFound = sf; break; }
+  }
+  if (!srcFound) continue; // 没有就静默跳过
+  if (path.resolve(srcFound) === path.resolve(dest)) continue; // 已经是同一个文件
+  workspaceAgentsPlan.push({
+    from: srcFound,
+    to: dest,
+    status: fs.existsSync(dest) ? "skip-exists" : "copy",
+  });
+}
+
 // 报告
 const report = {
   ok: true,
@@ -229,6 +251,7 @@ const report = {
   sessionDirs: sessionDirPlan.map(s => ({ key: s.key, toKey: s.toKey })),
   dirRenames: dirRenames.map(r => ({ from: r.oldKey, to: r.newKey })),
   agents: agentsPlans,
+  workspaceAgents: workspaceAgentsPlan,
   warnings: [],
 };
 if (wsPlans.some(p => p.kind === "add") && !fs.existsSync(path.join(DATA, "workspaces"))) {
@@ -296,6 +319,13 @@ for (const ap of agentsPlans) {
   const s = path.join(SOURCE, ap.from), d = path.join(DATA, ap.to);
   fs.mkdirSync(path.dirname(d), { recursive: true });
   if (fs.existsSync(s)) fs.copyFileSync(s, d);
+}
+
+// 3.3c 拷工作区自带的 AGENTS.md（目标已有则跳过）
+for (const wa of workspaceAgentsPlan) {
+  if (wa.status !== "copy") continue;
+  fs.mkdirSync(path.dirname(wa.to), { recursive: true });
+  if (fs.existsSync(wa.from)) fs.copyFileSync(wa.from, wa.to);
 }
 
 // 3.4 建工作区目录
