@@ -1,66 +1,34 @@
-# ===== 编译产物 =====
+# ===== 构建产物 =====
 src/tauri/target/
 src/updater/target/
 node_modules/
-
-# ===== 发布产物（打包脚本生成）=====
 dist/
 
-# ===== 用户数据（便携但绝不入库）=====
-# 会话、凭据、插件配置、模型文件
+# ===== 本地用户数据（便携运行时生成，不随仓库分发）=====
+# 首次运行时由程序创建：会话、凭据、插件配置、模型、工作区登记
 data/
-
-# 工作区登记表与目录（A5 相关，同样属于用户数据）
-# 之前漏了这一条：虽然当时还没被跟踪，但 C1 迁移会往里写东西
 workspaces/
 workspaces.json
-
-# ===== 内核（体积大，按需下载）=====
 kernels/
-
-# ===== 运行时状态（含 token）=====
 runtime/
-*.log
-
-# ===== 发布契约（每台机器不同）=====
 manifest.json
 
-# ===== 备份 =====
+# ===== 本地备份与参考资料 =====
 _bak/
-
-# ===== 本地参考资料（非本项目代码，根目录的 vendor/）=====
 vendor/
 
-# 【例外】src/shell/vendor/ 里是**本项目功能依赖的代码**，必须入库：
-#   · command-manager.js（管理 dsh 命令，C1）
-#   · session-log-repair/（会话日志修复引擎，C4，MIT）
-# 之前的 vendor/ 规则把它们一起忽略了，导致公开仓库缺这两块功能。
+# ===== 内部开发资料（不公开）=====
+Internaldocs/
+
+# ===== 随仓库分发的第三方代码（vendor/ 的例外）=====
 !src/shell/vendor/
 
-# ===== 内部文档：一律不公开 =====
-# 设计决策、开发历史、任务清单、交接文档、方案讨论
-# 这些文件只留在本地，仓库里只放面向使用者的 README
-docs/
-*.md
-# 仓库根目录的**公开**文档要入库（docs/ 里的内部施工记录仍忽略）
-!README.md
-!CHANGELOG.md
-!CONTRIBUTING.md
-!SECURITY.md
-!SUPPORT.md
-!ROADMAP.md
-!CODE_OF_CONDUCT.md
-!THIRD_PARTY_NOTICES.md
-!ARCHITECTURE.md
-!AUTHORS.md
-# vendor 内的 .md 也要入库（比如未来引擎带 LICENSE.md/README.md）
-!src/shell/vendor/**
-
-# ===== 本地启动脚本（开发用，文件名含非 ASCII）=====
+# ===== 本地开发脚本（非公开发布用）=====
 启动壳.bat
 启动调试.bat
 
-# ===== 系统 =====
+# ===== 日志与系统文件 =====
+*.log
 .DS_Store
 Thumbs.db
 desktop.ini

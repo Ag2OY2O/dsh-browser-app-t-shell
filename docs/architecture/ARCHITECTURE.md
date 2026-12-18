@@ -40,7 +40,7 @@
 | `kernel-runner.js` | 内核发现与启动：端口探测、spawn、环境变量组装、停止内核 |
 | `kernel-locator.js` | 内核目录查找（环境变量 → 便携目录 → 自动发现） |
 | `health-watch.js` | 健康监视：定时探活，记录 `runtime/health.log` |
-| `vendor/` | 第三方代码（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)） |
+| `vendor/` | 第三方代码（见 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)） |
 
 ## 4. 关键机制
 
