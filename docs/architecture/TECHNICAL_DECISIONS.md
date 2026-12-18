@@ -2,13 +2,17 @@
 
 记录几个会影响架构的主要决定（简短 ADR 风格）。
 
-## D1：用系统浏览器 `--app=` 而非内嵌 WebView2
+## D1：用系统浏览器 `--app=` 而非内嵌内核（Electron）或 WebView2
 
 - **背景**：减少浏览器内核内存占用；避免让用户额外安装运行时。
 - **决定**：程序在检测到内核就绪后，以 `--app=<token URL>` 启动一个 Chromium 系浏览器窗口。
-- **替代**：内嵌 WebView2（Tauri）。
-- **理由**：WebView2 有独立进程组，不会复用用户日常浏览器进程；运行时版本随系统漂移，固定版体积大。
-  详见 [ARCHITECTURE.md](ARCHITECTURE.md)「WebView2 取舍」。
+- **替代**：Electron（内置 Chromium）；Tauri + WebView2（共享系统运行时，独立进程组）。
+- **理由**：
+  - Electron 自带一份 Chromium，做浏览器自动化时还会多起浏览器进程，内存占用叠加；
+  - WebView2 不内置内核、调优后也能省内存，但进程组与日常浏览器分开，合流条件繁琐，
+    运行时版本随系统漂移；
+  - `--app=` 不新起浏览器进程，直接复用日常浏览器。
+  详见 [ARCHITECTURE.md](ARCHITECTURE.md)「三条路线对比」与「WebView2 进程模型与合流条件」。
 - **后果**：依赖机器上有 Chromium 系浏览器；无法用 JS 控制页面；窗口共享浏览器 profile，
   同 profile 的扩展可读到页面 localStorage。
 

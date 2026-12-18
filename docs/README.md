@@ -16,7 +16,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [architecture/ARCHITECTURE.md](architecture/ARCHITECTURE.md) | 三层结构、模块、时序、锁与 Job、数据根、WebView2 取舍 |
+| [architecture/ARCHITECTURE.md](architecture/ARCHITECTURE.md) | 三层结构、模块、时序、锁与 Job、数据根、三路线对比与 WebView2 进程模型 |
 | [architecture/DESIGN_PRINCIPLES.md](architecture/DESIGN_PRINCIPLES.md) | 设计原则与取舍依据 |
 | [architecture/TECHNICAL_DECISIONS.md](architecture/TECHNICAL_DECISIONS.md) | 关键技术决策 |
 | [architecture/DEPENDENCIES.md](architecture/DEPENDENCIES.md) | 依赖清单与用途 |

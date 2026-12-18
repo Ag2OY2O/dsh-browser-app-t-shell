@@ -17,4 +17,4 @@
 ## WebView2 的进程模型（为什么用 --app=）
 
 - WebView2 有自己的一套进程组（浏览器进程 + 渲染进程 + GPU/音频等辅助进程），不会复用用户日常浏览器进程。
-- 详见 [../architecture/ARCHITECTURE.md](../architecture/ARCHITECTURE.md)「WebView2 取舍」。
+- 详见 [../architecture/ARCHITECTURE.md](../architecture/ARCHITECTURE.md)「三条路线对比」「WebView2 进程模型与合流条件」。
