@@ -371,8 +371,8 @@ mod project_key_tests {
 
     #[test]
     fn 家目录() {
-        // 末尾的 \ 也变成 -，内核只清开头不清结尾 → "--C-Users-ag2o---"
-        assert_eq!(project_key("C:\\Users\\ag2o-"), "--C-Users-ag2o---");
+        // 末尾的 \ 也变成 -，内核只清开头不清结尾 → "--C-Users-alice---"
+        assert_eq!(project_key("C:\\Users\\alice-"), "--C-Users-alice---");
     }
 
     #[test]
@@ -383,7 +383,7 @@ mod project_key_tests {
 
     #[test]
     fn 连续分隔符只留一个() {
-        assert_eq!(project_key("C:\\Users\\ag2o"), "--C-Users-ag2o--");
+        assert_eq!(project_key("C:\\Users\\alice"), "--C-Users-alice--");
     }
 
     #[test]

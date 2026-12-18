@@ -11,15 +11,17 @@ Electron 架构的桌面程序有个躲不开的代价：**程序自己带一个
 两份内核同时驻留内存，配置一般的机器会明显吃紧。
 
 换成 Tauri + WebView2 能省掉一份，但普通用户要先装 WebView2 运行时，
-装机多一道坎，出问题也不好排查。
+装机多一道坎，出问题也不好排查。而且 WebView2 想和日常浏览器**共享进程内存**并不简单：
+只有同一份运行时、同一浏览器版本、同一用户数据目录、同一进程模型且启动参数一致时才会合流，
+否则运行时仍会各自起进程（细节见 [ARCHITECTURE.md](ARCHITECTURE.md)「WebView2 取舍」）。
 
 本项目走第三条路：**用系统浏览器的 --app= 参数开窗口**。
 
 | 方案 | 浏览器内核 | 用户需要装什么 |
 |---|---|---|
 | Electron 自带 | 两份（程序一份 + 浏览器一份） | 程序本体 |
-| Tauri + WebView2 | 一份 | 程序 + WebView2 运行时 |
-| **本项目** | **一份，与用户日常浏览器共用** | **程序本体** |
+| Tauri + WebView2 | 一份（**共享有条件**，见上） | 程序 + WebView2 运行时 |
+| **本项目** | **一份，直接复用用户日常浏览器的进程** | **程序本体** |
 
 窗口没有地址栏、没有标签栏，看起来和原生应用一样；
 内核就是浏览器已经在跑的那一个，不额外再起一套。
@@ -256,6 +258,28 @@ A：MCP 配置在 `data/profiles/` 里，跟着走。skill 稍有不同——内
 - `~/.agents/skills/` → **在项目外**（跨工具共享的全局目录，不跟着项目）
 
 想让 skill 完全跟着 U 盘走，放进 `data/skills/`。放在 `~/.agents/skills/` 的那些换机器时要另外带。
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 三层结构、模块职责、启动时序、锁与 Job、数据根、技术取舍（含 WebView2 对比） |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境、测试、代码规范、提交与 PR 流程 |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | 社区行为准则 |
+| [SUPPORT.md](SUPPORT.md) | 遇到问题怎么找帮助、先做什么排查 |
+| [SECURITY.md](SECURITY.md) | 安全问题怎么报告、本项目的安全边界 |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 第三方代码与授权归属 |
+| [ROADMAP.md](ROADMAP.md) | 已确认方向、正在做、探索中与明确不做的事 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
+| [LICENSE](LICENSE) | MIT 许可证 |
+
+## 贡献
+
+欢迎提 [Issue](https://github.com/Ag2OY2O/dsh-browser-app-t-shell/issues) 和 Pull Request。
+无论是报告问题、改进文档，还是修一个 bug、加一个功能，都会认真看、认真处理并给出答复——
+希望这个项目在大家的协作下越来越好。
+
+参与方式与开发规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可
 

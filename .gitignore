@@ -42,8 +42,17 @@ vendor/
 # 这些文件只留在本地，仓库里只放面向使用者的 README
 docs/
 *.md
+# 仓库根目录的**公开**文档要入库（docs/ 里的内部施工记录仍忽略）
 !README.md
 !CHANGELOG.md
+!CONTRIBUTING.md
+!SECURITY.md
+!SUPPORT.md
+!ROADMAP.md
+!CODE_OF_CONDUCT.md
+!THIRD_PARTY_NOTICES.md
+!ARCHITECTURE.md
+!AUTHORS.md
 # vendor 内的 .md 也要入库（比如未来引擎带 LICENSE.md/README.md）
 !src/shell/vendor/**
 
