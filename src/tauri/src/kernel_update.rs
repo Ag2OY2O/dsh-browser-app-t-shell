@@ -399,7 +399,7 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
     // 而错误文本只是一段与真实原因无关的 NativeCommandError。
     // 改为：不设 ErrorActionPreference，自己读 $LASTEXITCODE 并原样输出，退出码才可信。
     let script = format!(
-        "$out = & npm install '{}' --prefix '{}' --registry https://registry.npmmirror.com --no-audit --no-fund --loglevel=error 2>&1 | Out-String; $code = $LASTEXITCODE; Write-Output $out; if ($code -eq $null) {{ $code = 1 }}; exit $code",
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $out = & npm install '{}' --prefix '{}' --registry https://registry.npmmirror.com --no-audit --no-fund --loglevel=error 2>&1 | Out-String; $code = $LASTEXITCODE; Write-Output $out; if ($code -eq $null) {{ $code = 1 }}; exit $code",
         pkg,
         tmp_abs.display()
     );
@@ -410,8 +410,12 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
     let npm_log = String::from_utf8_lossy(&out.stdout).to_string();
 
     // 退出码不可全信：实测见过 npm 退出 0 但实际失败（命令被 unicode/引号搞坏时）。
-    // 所以退出码 + 输出里是否含 "npm error" 双重判定。
-    let npm_reported_error = npm_log.contains("npm error") || npm_log.contains("npm ERR!");
+    // 所以退出码 + 输出行首的 npm 错误标记双重判定。
+    // 【ocr 修复】改用「行首」匹配：整段 contains("npm error") 会被包名/描述里的
+    // 正常文字误伤（比如某个依赖的描述里出现这两个词），把成功安装误判成失败。
+    let npm_reported_error = npm_log
+        .lines()
+        .any(|l| l.trim_start().starts_with("npm error") || l.trim_start().starts_with("npm ERR!"));
     if !out.status.success() || npm_reported_error {
         let _ = std::fs::remove_dir_all(&tmp);
         let shown: String = npm_log.chars().take(800).collect();
