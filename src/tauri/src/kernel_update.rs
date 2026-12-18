@@ -393,8 +393,13 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
         let _ = std::fs::remove_dir_all(&tmp);
         format!("无法解析临时目录的绝对路径（{}）：{}", tmp.display(), e)
     })?;
+    // 【稳定性修复】原脚本用 $ErrorActionPreference='Stop' + 2>&1 | Out-String：
+    // npm 只要往 stderr 写任何一行（警告、deprecation、重试提示），PowerShell 5.1
+    // 就会把它变成终止错误并中断管道，导致 npm 根本没跑完就报「安装失败」，
+    // 而错误文本只是一段与真实原因无关的 NativeCommandError。
+    // 改为：不设 ErrorActionPreference，自己读 $LASTEXITCODE 并原样输出，退出码才可信。
     let script = format!(
-        "$ErrorActionPreference='Stop'; npm install '{}' --prefix '{}' --registry https://registry.npmmirror.com --no-audit --no-fund --loglevel=error 2>&1 | Out-String",
+        "$out = & npm install '{}' --prefix '{}' --registry https://registry.npmmirror.com --no-audit --no-fund --loglevel=error 2>&1 | Out-String; $code = $LASTEXITCODE; Write-Output $out; if ($code -eq $null) {{ $code = 1 }}; exit $code",
         pkg,
         tmp_abs.display()
     );
@@ -409,8 +414,14 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
     let npm_reported_error = npm_log.contains("npm error") || npm_log.contains("npm ERR!");
     if !out.status.success() || npm_reported_error {
         let _ = std::fs::remove_dir_all(&tmp);
-        return Err(format!("npm 安装失败，已清理临时目录。\n\n{}",
-            npm_log.chars().take(800).collect::<String>()));
+        let shown: String = npm_log.chars().take(800).collect();
+        crate::debugger::log_line(&format!(
+            "[kernel-install] 安装 {} 失败：exit={:?}\n{}",
+            version,
+            out.status.code(),
+            npm_log.chars().take(2000).collect::<String>()
+        ));
+        return Err(format!("npm 安装失败，已清理临时目录。\n\n{}", shown));
     }
 
     // 4) 校验：临时目录里必须有 bin.js，否则不算装好
@@ -470,5 +481,10 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
         format!("临时目录改名失败，已清理：{}", e)
     })?;
 
+    crate::debugger::log_line(&format!(
+        "[kernel-install] 安装 {} 成功 -> {}",
+        version,
+        dest.display()
+    ));
     Ok(format!("已安装 {} 到：\n{}\n\n重启程序后即可使用新版本。", version, dest.display()))
 }

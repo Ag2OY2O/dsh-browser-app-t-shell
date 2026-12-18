@@ -1548,10 +1548,10 @@ fn main() {
                                         target
                                     );
                                     if ask_confirm("安装内核更新", &ask) {
-                                        show_message_box(
-                                            "安装内核更新",
-                                            "开始安装，完成后会弹窗告知结果。\n请勿关闭这个提示。",
-                                        );
+                                        // 【修】去掉了「请勿关闭这个提示」的中间弹窗：
+                                        // 那个框只有「确定」一个按钮，点掉就消失、npm 才开始跑，
+                                        // 文案与实际流程不符（自动检查路径早已删过同款弹窗）。
+                                        // 直接安装，装完/失败各弹一个结果框。
                                         match install_kernel_version(&target) {
                                             Ok(ok) => show_message_box("安装完成", &ok),
                                             Err(e) => show_message_box("安装失败", &e),
@@ -2250,9 +2250,9 @@ pub fn offer_install_kernel_when_missing() -> bool {
         return false;
     }
 
-    show_message_box("正在安装内核", &format!("开始安装内核 {}。
-
-安装期间请勿关闭程序，装完会弹窗告知结果。", latest));
+    // 【修】去掉「正在安装内核…请勿关闭程序」的中间弹窗（与托盘检查同款问题：
+    // 那个框只有「确定」，点掉才开始装，文案让人以为必须留着它）。
+    // 确认后直接装，装完/失败各弹一个结果框。
     match install_kernel_version(&latest) {
         Ok(ok) => {
             show_message_box("安装完成", &format!("{}
