@@ -320,6 +320,23 @@ pub fn looks_like_kernel_dir(p: &std::path::Path) -> bool {
 /// 不但没用，还给人虚假的安全感。必须用真正的进程内互斥。
 static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// 把 canonicalize 产生的 Windows 扩展长度前缀 \\?\ 剥掉（仅限本地盘符形式）。
+///
+/// 【为什么存在】npm 11.6.2 的 Arborist 对 --prefix "\\?\D:\..." 做 realpathCached
+/// 会无限递归、栈溢出（Maximum call stack size exceeded，exit 1，见
+/// 2026-12-18T10_26_07_628Z-debug-0.log）。普通 "D:\..." 路径 npm 处理正常，
+/// 所以传给 npm 前必须剥前缀。\\?\UNC\server\share 这类网络形式本函数不动——
+/// 剥掉反而会让 npm 收到一个它不认识的路径。
+fn strip_extended_prefix(p: std::path::PathBuf) -> std::path::PathBuf {
+    if let Some(rest) = p.as_os_str().to_str().and_then(|s| s.strip_prefix("\\\\?\\")) {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    p
+}
+
 pub fn install_kernel_version(version: &str) -> Result<String, String> {
     // 拿锁：已有安装在进行时立即返回明确错误，不排队（排队会让用户以为卡住）。
     let _guard = match INSTALL_LOCK.try_lock() {
@@ -389,10 +406,12 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
     let pkg = format!("@deepseek-ai/dsh@{}", version);
     // 必须先 canonicalize 成绝对路径：拿到相对路径就退化成实测里必然失败的写法，
     // 所以这里失败直接报错，不做"用相对路径凑合"的降级。
-    let tmp_abs = std::fs::canonicalize(&tmp).map_err(|e| {
+    // 【根因修复 2026-12-18】canonicalize 在 Windows 返回 \\?\D:\... 形式，
+    // npm 11.6.2 对这种前缀会栈溢出（详见 strip_extended_prefix 的注释），先剥掉。
+    let tmp_abs = strip_extended_prefix(std::fs::canonicalize(&tmp).map_err(|e| {
         let _ = std::fs::remove_dir_all(&tmp);
         format!("无法解析临时目录的绝对路径（{}）：{}", tmp.display(), e)
-    })?;
+    })?);
     // 【稳定性修复】原脚本用 $ErrorActionPreference='Stop' + 2>&1 | Out-String：
     // npm 只要往 stderr 写任何一行（警告、deprecation、重试提示），PowerShell 5.1
     // 就会把它变成终止错误并中断管道，导致 npm 根本没跑完就报「安装失败」，
@@ -491,4 +510,18 @@ pub fn install_kernel_version(version: &str) -> Result<String, String> {
         dest.display()
     ));
     Ok(format!("已安装 {} 到：\n{}\n\n重启程序后即可使用新版本。", version, dest.display()))
-}
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_extended_prefix() {
+        use std::path::PathBuf;
+        // UNC 网络形式不动（剥掉会让 npm 收到不认识的路径）
+        assert_eq!(
+            strip_extended_prefix(PathBuf::from(r"\\?\UNC\server\share")),
+            PathBuf::from(r"\\?\UNC\server\share")
+        );
+    }
+}
