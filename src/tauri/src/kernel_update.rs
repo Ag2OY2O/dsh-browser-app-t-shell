@@ -328,9 +328,23 @@ static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// 所以传给 npm 前必须剥前缀。\\?\UNC\server\share 这类网络形式本函数不动——
 /// 剥掉反而会让 npm 收到一个它不认识的路径。
 fn strip_extended_prefix(p: std::path::PathBuf) -> std::path::PathBuf {
-    if let Some(rest) = p.as_os_str().to_str().and_then(|s| s.strip_prefix("\\\\?\\")) {
-        let b = rest.as_bytes();
-        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+    // 【ocr 修复 + 实测】在 Windows 上 \\?\ 是 Verbatim 前缀，Path::strip_prefix
+    // 匹配它是失败的（测试实证：\\?\D:\Apps\x 原样返回）。所以这里按宽字符逐位比较
+    // 前缀：走 encode_wide / from_wide，也不经过 to_str()——含非法 UTF-16
+    // （unpaired surrogate）的路径 to_str() 返回 None，会导致前缀剥不掉。
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = p.as_os_str().encode_wide().collect();
+    // 前缀恰好 4 个宽字符：\ \ ? \
+    if wide.len() >= 6
+        && wide[0] == b'\\' as u16
+        && wide[1] == b'\\' as u16
+        && wide[2] == b'?' as u16
+        && wide[3] == b'\\' as u16
+    {
+        let rest = std::ffi::OsString::from_wide(&wide[4..]);
+        let rw: Vec<u16> = rest.encode_wide().collect();
+        // 只有本地盘符（D:\...）才剥；\\?\UNC\... 这类网络形式不动
+        if rw.len() >= 2 && (rw[0] as u32) < 128 && (rw[0] as u8).is_ascii_alphabetic() && rw[1] == b':' as u16 {
             return std::path::PathBuf::from(rest);
         }
     }
@@ -518,6 +532,16 @@ mod tests {
     #[test]
     fn test_strip_extended_prefix() {
         use std::path::PathBuf;
+        // 【主路径】本地盘符的 \\?\ 前缀必须剥掉（npm 栈溢出的根因）
+        assert_eq!(
+            strip_extended_prefix(PathBuf::from(r"\\?\D:\Apps\x")),
+            PathBuf::from(r"D:\Apps\x")
+        );
+        // 普通路径原样保留
+        assert_eq!(
+            strip_extended_prefix(PathBuf::from(r"D:\Apps\x")),
+            PathBuf::from(r"D:\Apps\x")
+        );
         // UNC 网络形式不动（剥掉会让 npm 收到不认识的路径）
         assert_eq!(
             strip_extended_prefix(PathBuf::from(r"\\?\UNC\server\share")),
