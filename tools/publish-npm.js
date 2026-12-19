@@ -52,6 +52,12 @@ if (!/^v\d+\.\d+\.\d+/.test(tag)) {
   console.error("--tag 格式应为 vX.Y.Z，收到：" + tag);
   process.exit(1);
 }
+// 【ocr 修复】--npm-dist-tag 格式校验必须早于任何写盘：
+// 非法输入在写 npm/package.json 之前就退出，不能留下被改过的文件。
+if (npmDistTag && !/^[a-z0-9][a-z0-9._-]*$/i.test(npmDistTag)) {
+  console.error("--npm-dist-tag 格式不对：" + npmDistTag + "（应形如 next / latest）");
+  process.exit(1);
+}
 
 // 1) 校验文件齐全
 const required = ["package.json", "bin/cli.js", "lib/install.js", "README.md"];
@@ -78,18 +84,14 @@ const before = { version: pkg.version, tag: pkg.dshShell && pkg.dshShell.release
 pkg.dshShell = pkg.dshShell || {};
 pkg.dshShell.releaseTag = tag;
 if (version) pkg.version = version;
+const isPrerelease = String(pkg.version).includes("-");
+const releaseDistTag = npmDistTag || (isPrerelease ? "next" : "latest");
 fs.writeFileSync(PKG, JSON.stringify(pkg, null, 2) + "\n", "utf8");
 
 console.log("包名    : " + pkg.name);
 console.log("版本    : " + before.version + (version ? " -> " + version : ""));
 console.log("release : " + before.tag + " -> " + tag);
 console.log("registry: " + REGISTRY);
-const isPrerelease = String(pkg.version).includes("-");
-const releaseDistTag = npmDistTag || (isPrerelease ? "next" : "latest");
-if (npmDistTag && !/^[a-z0-9][a-z0-9._-]*$/i.test(npmDistTag)) {
-  console.error("--npm-dist-tag 格式不对：" + npmDistTag + "（应形如 next / latest）");
-  process.exit(1);
-}
 console.log("dist-tag: " + releaseDistTag + (npmDistTag ? "（--npm-dist-tag 指定）" : "（自动）"));
 
 if (dry) {
