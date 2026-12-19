@@ -35,6 +35,9 @@ function arg(name) {
 const dry = process.argv.includes("--dry");
 const tag = arg("--tag");
 const version = arg("--version");
+// npm 要求预发布版本（含 -rc1 这类）发布时显式给出 dist-tag；
+// 默认 rc 走 next，正式版走 latest，也可用 --npm-dist-tag 指定。
+const npmDistTag = arg("--npm-dist-tag");
 
 if (!tag) {
   console.error("缺少 --tag，例如：node tools/publish-npm.js --tag v0.1.0");
@@ -84,14 +87,16 @@ if (dry) {
 }
 
 // 4) 发布
+const isPrerelease = String(pkg.version).includes("-");
+const releaseDistTag = npmDistTag || (isPrerelease ? "next" : "latest");
 try {
-  execFileSync("npm", ["publish", "--registry", REGISTRY], {
+  execFileSync("npm", ["publish", "--registry", REGISTRY, "--tag", releaseDistTag], {
     cwd: NPM_DIR,
     stdio: "inherit",
     shell: true,
   });
   console.log("");
-  console.log("发布成功：" + pkg.name + "@" + pkg.version);
+  console.log("发布成功：" + pkg.name + "@" + pkg.version + "（dist-tag: " + releaseDistTag + "）");
 } catch (e) {
   console.error("");
   console.error("发布失败。常见原因：");
