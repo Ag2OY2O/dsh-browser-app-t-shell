@@ -1,7 +1,7 @@
 # 架构说明
 
 本文说明 DSH Browser App Shell 的真实结构、模块职责和关键约束。
-内容以当前代码为准（`src/tauri/` 约 10200 行 Rust，`src/shell/` 与 `tools/` 约 2500 行 Node）。
+内容以当前代码为准。
 
 ## 1. 三层结构
 
@@ -47,8 +47,8 @@
 ### 4.1 启动时序
 
 ```
-双击 → 程序起 → 托盘（约 1 秒）→ 建 Job Object
-      → 并行：spawn sidecar（拉内核 8-11 秒）| 预热浏览器 | 后台工作区检查
+双击 → 程序起 → 托盘 → 建 Job Object
+      → 并行：spawn sidecar（拉起内核）| 预热浏览器 | 后台工作区检查
 内核就绪 → 浏览器 --app=<token URL> 开窗 → 句柄落盘
 ```
 
@@ -76,7 +76,7 @@ sidecar 尝试用 `CREATE_BREAKAWAY_FROM_JOB` 脱离 Job，但前提是父 Job �
 
 ### 4.4 端口递进
 
-3080 优先，占用则 3081→3090，用 `bind` 原子探测。
+默认端口优先，占用则顺延，用 `bind` 原子探测。
 **绝不因端口被占就杀占用者**（曾有「僵尸清理」逻辑误杀用户进程，已删除）。
 
 ### 4.5 窗口识别
@@ -143,10 +143,10 @@ WebView2 虽然是共享系统运行时，但按微软文档的进程模型：
 
 ## 7. 测试
 
-| 类型 | 位置 | 数量 |
-|---|---|---|
-| Rust 单元 + 集成 | `src/tauri/src/*.rs` 内 `#[cfg(test)]`、`src/tauri/tests/` | 24 + 3 |
-| Node 单元 | `src/shell/__tests__/kernel-runner.test.js` | 25 |
+| 类型 | 位置 |
+|---|---|
+| Rust 单元 + 集成 | `src/tauri/src/*.rs` 内 `#[cfg(test)]`、`src/tauri/tests/` |
+| Node 单元 | `src/shell/__tests__/kernel-runner.test.js` |
 
 CI 见 `.github/workflows/ci.yml`：updater 构建、shell 构建+测试+clippy（报告不阻断）、
 Node 脚本语法检查、Node 单元测试。

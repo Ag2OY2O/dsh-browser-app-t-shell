@@ -61,7 +61,7 @@
 2. 检查内核，没有就下载最新版
 3. 检查 Node.js 版本。不够会弹窗问你要不要代为安装
    - 同意：下载官方安装包装到系统，装完自动复检
-   - 不同意：提示你自己装好后重新运行，本窗口 5 秒后自动关闭
+   - 不同意：提示你自己装好后重新运行，本窗口稍后自动关闭
 
 全部就绪后弹窗告知，之后从开始菜单或桌面图标启动即可。
 
@@ -136,7 +136,7 @@ DSH_LOCAL_SHELL_AGENTS_HOME=<你想用的目录>
 
 ### 技能也从哪读
 
-DSH 扫描技能有 6 个根，本程序下全部在内或可控：
+DSH 扫描技能有若干个根，本程序下全部在内或可控：
 
 | 根 | 路径 | 说明 |
 |---|---|---|
@@ -168,14 +168,6 @@ node kernels\<版本>\node_modules\@deepseek-ai\dsh\lib\bin.js plugin --profile 
 # Git Bash / WSL
 DSH_HOME="<程序目录>/data" \
   node kernels/<版本>/node_modules/@deepseek-ai/dsh/lib/bin.js plugin --profile web add <包名>
-```
-
-举个具体的例子（只是演示命令格式，这个插件与本项目无关）：
-
-```bash
-DSH_HOME="D:\Apps\DSH-browser-app-t-shell\data" \
-  node kernels/0.2.2-rc.5/node_modules/@deepseek-ai/dsh/lib/bin.js \
-  plugin --profile web add @ycet/dsh-notifications@0.3.4
 ```
 
 > ⚠️ **不要**直接运行 `dsh plugin ...`。那样它读不到数据目录设定，会把插件装到你系统里已有的 DeepSeek Harness 安装中。
@@ -216,7 +208,7 @@ cd src/updater
 cargo build --release
 
 # 打发布包
-node tools/package-release.js --tag v0.1.0
+node tools/package-release.js --tag v<版本>
 ```
 
 需要 Rust 工具链和 Node.js 20+。
@@ -240,11 +232,11 @@ npm/           npm 包装包
 | 仅 Windows | 依赖 Windows 原生接口（托盘、任务栏身份、进程管理） |
 | 需要 Node.js | 内核是 Node 程序，安装时会检查 |
 | 首次安装较慢 | 内核依赖体积大，网络慢时可能要等十几分钟 |
-| 高 DPI 未适配 | 200% 缩放等高分屏下界面元素偏小 |
+| 高 DPI 未适配 | 高分屏缩放下界面元素偏小 |
 | 更新需网络 | `update.exe` 要能访问 GitHub Releases |
 | **浏览器 profile 共用** | 窗口跑在你日常浏览器的同一个 profile 里，DSH 页面数据（含 token、会话索引）存在该 profile 的 localStorage。**同 profile 下安装的浏览器扩展能读到它**。介意的话用 `DSH_SHELL_BROWSER` 指向一个专用浏览器副本，或装个独立 profile 的浏览器专门跑本程序 |
 | **凭据明文随盘走** | `data/` 里的凭据与全部会话是明文的。拷到 U 盘就等于随身携带明文凭据——**盘丢了数据就泄露了**。建议放在加密容器（BitLocker / VeraCrypt）里 |
-| **换端口会丢登录态** | 端口被占用时会自动往后找（3080 → 3090），但 origin 变了，浏览器里存的那份 DSH 登录态失效，需要重新登录 |
+| **换端口会丢登录态** | 端口被占用时会自动往后找，但 origin 变了，浏览器里存的那份 DSH 登录态失效，需要重新登录 |
 | **建议装在用户目录** | 安装向导可以改安装路径。但请不要装到 `C:\Program Files\` —— 数据目录 `data/`、`kernels/` 都在安装目录内，那里默认没有写权限。装到默认的 `%LOCALAPPDATA%` 或任意用户可写目录 |
 
 ## 常见问题

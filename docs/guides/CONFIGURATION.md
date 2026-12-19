@@ -9,7 +9,7 @@
 | `DSH_LOCAL_SHELL_KERNEL` | 直接指定内核目录（最高优先） | 自动查找 `<程序目录>/kernels/` 下最新 |
 | `DSH_LOCAL_SHELL_DATA_ROOT` | 数据根目录（`DSH_HOME`） | `<程序目录>/data` |
 | `DSH_LOCAL_SHELL_AGENTS_HOME` | AGENTS.md 与 skills 的共享根（`DSH_AGENTS_HOME`） | `<数据根>/agents` |
-| `DSH_LOCAL_SHELL_PORT` | 内核首选端口 | `3080`（占用时在 3080–3090 间顺延） |
+| `DSH_LOCAL_SHELL_PORT` | 内核首选端口 | 代码里的默认端口（占用时顺延） |
 | `DSH_LOCAL_SHELL_PROFILE` | 内核 profile 名 | `web` |
 | `DSH_SHELL_BROWSER` | 指定打开窗口的浏览器程序 | 系统默认浏览器（必须是 Chromium 内核） |
 

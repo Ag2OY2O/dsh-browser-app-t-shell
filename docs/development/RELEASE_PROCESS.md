@@ -7,7 +7,7 @@
 版本真相源是 `src/tauri/Cargo.toml` 的 `[package] version`，其他位置由脚本同步：
 
 ```bash
-node tools/bump-version.js <版本号>     # 例如 0.1.2 或 0.1.1-rc1
+node tools/bump-version.js <版本号>     # 例如 x.y.z 或 x.y.z-rcN
 ```
 
 同步的位置：`src/tauri/Cargo.toml`、`src/updater/Cargo.toml`、`npm/package.json`（含 `dshShell.releaseTag`）、
