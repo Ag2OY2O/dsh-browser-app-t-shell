@@ -9,11 +9,16 @@
  * 【用法】
  *   node tools/publish-npm.js --tag v0.1.0        # 指定要指向的 GitHub release
  *   node tools/publish-npm.js --tag v0.1.0 --dry  # 只打包不发布
+ *   node tools/publish-npm.js --tag v0.1.1-rc1 --npm-dist-tag next  # 指定 npm dist-tag
  *
  * 【它做什么】
  *   1. 把 --tag 写进 npm/package.json 的 dshShell.releaseTag
  *   2. 校验包内容（文件齐全、语法正确）
  *   3. npm publish --registry https://registry.npmjs.org
+ *
+ * 【dist-tag 规则】npm 要求预发布版本（版本号含 `-`）发布时显式传 --tag：
+ *   正式版自动用 `latest`，预发布自动用 `next`；--npm-dist-tag 可覆盖。
+ *   该值会出现在发布前的摘要里，发布不可逆，先核对。
  *
  * 【版本号怎么改】
  *   改 npm/package.json 的 version 字段，或传 --version 1.2.3。
@@ -79,6 +84,13 @@ console.log("包名    : " + pkg.name);
 console.log("版本    : " + before.version + (version ? " -> " + version : ""));
 console.log("release : " + before.tag + " -> " + tag);
 console.log("registry: " + REGISTRY);
+const isPrerelease = String(pkg.version).includes("-");
+const releaseDistTag = npmDistTag || (isPrerelease ? "next" : "latest");
+if (npmDistTag && !/^[a-z0-9][a-z0-9._-]*$/i.test(npmDistTag)) {
+  console.error("--npm-dist-tag 格式不对：" + npmDistTag + "（应形如 next / latest）");
+  process.exit(1);
+}
+console.log("dist-tag: " + releaseDistTag + (npmDistTag ? "（--npm-dist-tag 指定）" : "（自动）"));
 
 if (dry) {
   console.log("");
@@ -87,8 +99,6 @@ if (dry) {
 }
 
 // 4) 发布
-const isPrerelease = String(pkg.version).includes("-");
-const releaseDistTag = npmDistTag || (isPrerelease ? "next" : "latest");
 try {
   execFileSync("npm", ["publish", "--registry", REGISTRY, "--tag", releaseDistTag], {
     cwd: NPM_DIR,
