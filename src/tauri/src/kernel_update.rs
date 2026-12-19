@@ -341,11 +341,12 @@ fn strip_extended_prefix(p: std::path::PathBuf) -> std::path::PathBuf {
         && wide[2] == b'?' as u16
         && wide[3] == b'\\' as u16
     {
-        let rest = std::ffi::OsString::from_wide(&wide[4..]);
-        let rw: Vec<u16> = rest.encode_wide().collect();
-        // 只有本地盘符（D:\...）才剥；\\?\UNC\... 这类网络形式不动
-        if rw.len() >= 2 && (rw[0] as u32) < 128 && (rw[0] as u8).is_ascii_alphabetic() && rw[1] == b':' as u16 {
-            return std::path::PathBuf::from(rest);
+        // 直接读 wide 判断盘符，不再先 from_wide 建 rw 再重新 encode_wide；
+        // 先做 < 128 的范围检查再转 u8，避免截断误判（如 0x141 截成 'A'）。
+        let d = wide[4];
+        if d < 128 && (d as u8).is_ascii_alphabetic() && wide[5] == b':' as u16 {
+            // 只有本地盘符（D:\...）才剥；\\?\UNC\... 这类网络形式不动
+            return std::path::PathBuf::from(std::ffi::OsString::from_wide(&wide[4..]));
         }
     }
     p
