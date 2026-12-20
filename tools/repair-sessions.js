@@ -44,6 +44,8 @@ const bi = ARGS.indexOf("--backup-dir");
 const BACKUP_BASE = bi >= 0 && ARGS[bi + 1] ? path.resolve(ARGS[bi + 1]) : path.join(ROOT, "_bak", "session-repair");
 
 const SCRIPT = path.join(ROOT, "src", "shell", "vendor", "session-log-repair", "repair-retry-semantics.mjs");
+// 会话归属诊断（复用 audit-session-owners.js；只读）
+const { auditAt: auditOwners } = require("./audit-session-owners.js");
 
 function findLogs(dir, max = 5000) {
   const out = [];
@@ -145,6 +147,8 @@ const summary = {
   repairable: repairable.length,
   failed: failed.length,
   backupDir: APPLY ? backupDir : undefined,
+  // 【归属诊断】只读：会话 header cwd 与 workspace.json 的 sessionIds 对照
+  ownerAudit: auditOwners(path.join(ROOT, "data")),
   items: results.map(r => ({
     file: r.file,
     code: r.code,

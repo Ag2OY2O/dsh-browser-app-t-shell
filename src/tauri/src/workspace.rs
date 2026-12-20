@@ -60,6 +60,24 @@ pub struct WorkspaceCheckResult {
     pub session_orphan: usize,
     /// 损坏会话数
     pub session_corrupt: usize,
+    /// 会话归属异常（只读诊断：未登记 / 错位 / 双主）
+    pub owner_issues: Vec<OwnerIssue>,
+}
+
+/// 一条会话归属异常（诊断用，只读）
+#[derive(Clone)]
+pub struct OwnerIssue {
+    /// 异常类型："unregistered"（未登记）/ "misattributed"（登记错位）/ "dual"（双主）
+    pub kind: String,
+    pub session: String,
+    /// 会话 header 里的 cwd
+    pub cwd: String,
+    /// 当前登记在哪个工作区（未登记为空）
+    pub in_workspace: String,
+    /// 按 cwd 算应该属于哪个工作区（无归属为空）
+    pub should_be: String,
+    /// 应该归属的工作区标题
+    pub title: String,
 }
 
 /// 重建方式
@@ -222,6 +240,7 @@ pub fn check_workspaces_ex(dsh_home: &str, writable: Option<bool>) -> WorkspaceC
         session_total: 0,
         session_orphan: 0,
         session_corrupt: 0,
+        owner_issues: Vec::new(),
     };
     let cfg = std::path::Path::new(dsh_home).join("storages/workspace.json");
 
@@ -319,6 +338,10 @@ pub fn check_workspaces_ex(dsh_home: &str, writable: Option<bool>) -> WorkspaceC
         "会话扫描：{} 个会话（未分组 {}，损坏 {}）",
         s_total, s_orphan, s_corrupt
     ));
+
+    // 【归属诊断】read-only：会话 header cwd 与 workspace.json 的 sessionIds 对照。
+    // 只诊断不修（修是显式动作，见 ws-guard 三关自检那套）。
+    res.owner_issues = audit_session_owners(dsh_home);
 
     res
 }

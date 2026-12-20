@@ -35,6 +35,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+// 会话归属诊断（复用 audit-session-owners.js；只读）
+const { auditAt: auditOwners } = require("./audit-session-owners.js");
 
 const ARGS = process.argv.slice(2);
 const APPLY = ARGS.includes("--apply");
@@ -253,6 +255,8 @@ const report = {
   agents: agentsPlans,
   workspaceAgents: workspaceAgentsPlan,
   warnings: [],
+  // 【归属诊断】迁移前（只读）；apply 后再复核一次
+  ownerAuditBefore: auditOwners(DATA),
 };
 if (wsPlans.some(p => p.kind === "add") && !fs.existsSync(path.join(DATA, "workspaces"))) {
   report.warnings.push("目标 workspaces/ 目录不存在，apply 时会创建");
@@ -343,4 +347,6 @@ fs.writeFileSync(tmp, JSON.stringify(dstWs, null, 2) + "\n");
 fs.renameSync(tmp, dstWsPath);
 
 report.backup = bakDir;
+// 【归属诊断】迁移后复核：确认没引入新异常
+report.ownerAuditAfter = auditOwners(DATA);
 console.log(JSON.stringify(report, null, 2));

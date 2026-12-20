@@ -2488,6 +2488,10 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                             if res.session_corrupt > 0 {
                                 s.push_str(&format!("　|　损坏 {}", res.session_corrupt));
                             }
+                            // 【归属诊断】只读：会话 header 的 cwd 与 workspace.json 登记不一致
+                            if !res.owner_issues.is_empty() {
+                                s.push_str(&format!("　|　归属异常 {}", res.owner_issues.len()));
+                            }
                             s
                         };
                         set_status(GetDlgItem(h, CHILD_WS_INFO), &info);
