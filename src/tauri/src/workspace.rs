@@ -66,15 +66,24 @@ pub struct WorkspaceCheckResult {
 
 /// 一条会话归属异常（诊断用，只读）
 #[derive(Clone)]
+pub enum OwnerIssueKind {
+    /// 未登记：sessionIds 里没有它，但 cwd 有明确归属
+    Unregistered,
+    /// 登记错位：登记在某个工作区，但 cwd 属于另一个
+    Misattributed,
+    /// 双主：同一个 session 被登记在多个工作区
+    Dual,
+}
+
 pub struct OwnerIssue {
-    /// 异常类型："unregistered"（未登记）/ "misattributed"（登记错位）/ "dual"（双主）
-    pub kind: String,
+    /// 异常类型（枚举，避免字符串拼错）
+    pub kind: OwnerIssueKind,
     pub session: String,
     /// 会话 header 里的 cwd
     pub cwd: String,
-    /// 当前登记在哪个工作区（未登记为空）
+    /// 当前登记在哪个工作区的 id（未登记为空）
     pub in_workspace: String,
-    /// 按 cwd 算应该属于哪个工作区（无归属为空）
+    /// 按 cwd 算应该属于哪个工作区的 id（无归属为空）
     pub should_be: String,
     /// 应该归属的工作区标题
     pub title: String,
@@ -344,6 +353,73 @@ pub fn check_workspaces_ex(dsh_home: &str, writable: Option<bool>) -> WorkspaceC
     res.owner_issues = audit_session_owners(dsh_home);
 
     res
+}
+
+/// 会话归属诊断（只读）：调用 tools/audit-session-owners.js 检查 session ↔ workspace 对应。
+///
+/// 【为什么走 node】会话 header 在多帧 zstd 里；项目不引入 Rust zstd 依赖，
+/// 与 count_unfinished_turns 一样委托 node 读（见 main.rs）。
+/// 【绝不写盘】只读 workspace.json + 会话 header；修复是另一个显式动作。
+fn audit_session_owners(dsh_home: &str) -> Vec<OwnerIssue> {
+    let script = debugger::project_root().join("tools/audit-session-owners.js");
+    if !script.exists() {
+        workspace_log(&format!("归属诊断跳过：找不到 {}", script.display()));
+        return Vec::new();
+    }
+    let out = match std::process::Command::new("node")
+        .arg(&script)
+        .args(["--root", dsh_home, "--json"])
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            workspace_log(&format!("归属诊断跳过：无法运行 node（{}）", e));
+            return Vec::new();
+        }
+    };
+    if !out.status.success() {
+        workspace_log(&format!(
+            "归属诊断跳过：脚本退出码 {:?}（{}）",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>()
+        ));
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let Some(start) = text.find('{') else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text[start..]) else {
+        workspace_log("归属诊断跳过：脚本输出不是合法 JSON");
+        return Vec::new();
+    };
+    let mut issues = Vec::new();
+    let mut collect = |arr: &serde_json::Value, kind: OwnerIssueKind| {
+        if let Some(list) = arr.as_array() {
+            for it in list {
+                issues.push(OwnerIssue {
+                    kind: match kind {
+                        OwnerIssueKind::Unregistered => OwnerIssueKind::Unregistered,
+                        OwnerIssueKind::Misattributed => OwnerIssueKind::Misattributed,
+                        OwnerIssueKind::Dual => OwnerIssueKind::Dual,
+                    },
+                    session: it.get("session").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    cwd: it.get("cwd").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    in_workspace: it.get("inWorkspace").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    should_be: it.get("shouldBe").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    title: it.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                });
+            }
+        }
+    };
+    collect(&v["unregistered"], OwnerIssueKind::Unregistered);
+    collect(&v["misattributed"], OwnerIssueKind::Misattributed);
+    collect(&v["dualOwned"], OwnerIssueKind::Dual);
+    if !issues.is_empty() {
+        workspace_log(&format!(
+            "归属诊断：{} 条异常（未登记/错位/双主）",
+            issues.len()
+        ));
+    }
+    issues
 }
 
 /// 重建工作区目录（只 mkdir，绝不碰任何数据文件）。返回 (成功数, 失败描述列表)。
