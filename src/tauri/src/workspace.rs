@@ -65,7 +65,7 @@ pub struct WorkspaceCheckResult {
 }
 
 /// 一条会话归属异常（诊断用，只读）
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub enum OwnerIssueKind {
     /// 未登记：sessionIds 里没有它，但 cwd 有明确归属
     Unregistered,
@@ -396,14 +396,18 @@ fn audit_session_owners(dsh_home: &str) -> Vec<OwnerIssue> {
         if let Some(list) = arr.as_array() {
             for it in list {
                 issues.push(OwnerIssue {
-                    kind: match kind {
-                        OwnerIssueKind::Unregistered => OwnerIssueKind::Unregistered,
-                        OwnerIssueKind::Misattributed => OwnerIssueKind::Misattributed,
-                        OwnerIssueKind::Dual => OwnerIssueKind::Dual,
-                    },
+                    kind,
                     session: it.get("session").and_then(|x| x.as_str()).unwrap_or("").to_string(),
                     cwd: it.get("cwd").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                    in_workspace: it.get("inWorkspace").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    in_workspace: {
+                        // Dual 条目来自 JS 的 { session, workspaces: [id...] }，没有 inWorkspace；
+                        // 把多工作区 id 用逗号拼进来，诊断不丢信息。
+                        if let Some(ws) = it.get("workspaces").and_then(|x| x.as_array()) {
+                            ws.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(",")
+                        } else {
+                            it.get("inWorkspace").and_then(|x| x.as_str()).unwrap_or("").to_string()
+                        }
+                    },
                     should_be: it.get("shouldBe").and_then(|x| x.as_str()).unwrap_or("").to_string(),
                     title: it.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string(),
                 });
