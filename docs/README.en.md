@@ -43,7 +43,7 @@ This directory holds the public documentation. For the project overview, start w
 
 | Document | Contents |
 |---|---|
-| [lessons-learned/README.md](lessons-learned/README.md) | Reusable platform and design lessons learned |
+| [lessons-learned/README.en.md](lessons-learned/README.en.md) | Reusable platform and design lessons learned |
 
 ## Root Repository Documents
 
