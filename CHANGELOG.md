@@ -1,5 +1,7 @@
 # 更新日志
 
+> **语言 / Language**：简体中文 | [English](CHANGELOG.en.md)
+
 本项目遵循语义化版本。日期格式 YYYY-MM-DD。
 
 ## [0.1.1-rc1] - 2026-12-17

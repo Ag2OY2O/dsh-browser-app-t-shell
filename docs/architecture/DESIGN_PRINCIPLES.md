@@ -1,5 +1,7 @@
 # 设计原则
 
+> **语言 / Language**：简体中文 | [English](DESIGN_PRINCIPLES.en.md)
+
 本页展开说明 [ARCHITECTURE.md](ARCHITECTURE.md) 第 5 节列出的原则，以及它们为什么这样定。
 
 ## 1. 便携优先

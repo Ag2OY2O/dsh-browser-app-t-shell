@@ -1,5 +1,7 @@
 # 发布流程
 
+> **语言 / Language**：简体中文 | [English](RELEASE_PROCESS.en.md)
+
 按当前仓库中的脚本记录发版步骤（详见脚本内注释）。
 
 ## 1. 更新版本号

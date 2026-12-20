@@ -1,5 +1,7 @@
 # 项目背景
 
+> **语言 / Language**：简体中文 | [English](BACKGROUND.en.md)
+
 ## 要解决的问题
 
 DeepSeek Harness（DSH）是一个运行在本地的 Node 程序，核心能力以 Web 界面提供。

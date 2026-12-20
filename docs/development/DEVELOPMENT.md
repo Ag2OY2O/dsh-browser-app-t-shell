@@ -1,5 +1,7 @@
 # 开发指南
 
+> **语言 / Language**：简体中文 | [English](DEVELOPMENT.en.md)
+
 贡献流程与代码规范见根目录 [CONTRIBUTING.md](../../CONTRIBUTING.md)，这里补充环境与模块级细节。
 
 ## 环境要求

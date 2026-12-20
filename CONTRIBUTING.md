@@ -1,5 +1,7 @@
 # 贡献指南
 
+> **语言 / Language**：简体中文 | [English](CONTRIBUTING.en.md)
+
 感谢你愿意改进 DSH Browser App Shell。这个项目体积不大、依赖很少，上手成本不高。
 
 ## 这个项目是什么

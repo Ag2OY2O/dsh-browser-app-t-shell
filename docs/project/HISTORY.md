@@ -1,5 +1,7 @@
 # 项目历程
 
+> **语言 / Language**：简体中文 | [English](HISTORY.en.md)
+
 只记**已发布**的关键版本节点；开发中的改动看 [../../CHANGELOG.md](../../CHANGELOG.md) 的「Unreleased」段（发布后才会并入本表）。
 
 | 时间 | 节点 |

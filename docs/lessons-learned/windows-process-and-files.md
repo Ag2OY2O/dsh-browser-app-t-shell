@@ -1,5 +1,7 @@
 # Windows 进程与文件：平台约束笔记
 
+> **语言 / Language**：简体中文 | [English](windows-process-and-files.en.md)
+
 面向在 Windows 上做桌面程序/进程管理时会遇到的真实约束，以及本项目的对策。
 
 ## 运行中的 exe 无法覆盖（文件锁）

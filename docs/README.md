@@ -1,6 +1,8 @@
 # 文档索引
 
-本目录是公开文档。根目录的 [README.md](../README.md) 是项目总览的入口。
+> **语言 / Language**：简体中文 | [English](README.en.md)
+
+本目录是公开文档。根目录的 [README.zh-CN.md](../README.zh-CN.md) 是项目总览的入口。
 
 ## 项目介绍
 
@@ -47,7 +49,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [README.md](../README.md) | 项目总览、安装、快速开始 |
+| [README.zh-CN.md](../README.zh-CN.md) | 项目总览、安装、快速开始 |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | 贡献指南 |
 | [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | 社区行为准则 |
 | [SECURITY.md](../SECURITY.md) | 安全问题报告 |

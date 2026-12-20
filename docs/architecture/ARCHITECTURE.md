@@ -1,5 +1,7 @@
 # 架构说明
 
+> **语言 / Language**：简体中文 | [English](ARCHITECTURE.en.md)
+
 本文说明 DSH Browser App Shell 的真实结构、模块职责和关键约束。
 内容以当前代码为准。
 

@@ -1,5 +1,7 @@
 # 数据文件与会话存储的坑
 
+> **语言 / Language**：简体中文 | [English](data-and-sessions.en.md)
+
 ## 会话按 cwd 归组
 
 - 内核按会话的 cwd 归组，会话目录名是 `projectKey(cwd)`，不是按 `workspace.json` 的 sessionIds 列表。

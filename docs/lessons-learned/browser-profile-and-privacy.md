@@ -1,5 +1,7 @@
 # 浏览器共用与隐私边界
 
+> **语言 / Language**：简体中文 | [English](browser-profile-and-privacy.en.md)
+
 ## 共享 profile 的隐私面
 
 - 默认 `--app=` 窗口跑在用户日常浏览器的 profile 里，页面数据（含登录态、token）存放在该 profile 的 localStorage。

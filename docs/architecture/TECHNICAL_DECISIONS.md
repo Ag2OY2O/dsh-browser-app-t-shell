@@ -1,5 +1,7 @@
 # 关键技术决策
 
+> **语言 / Language**：简体中文 | [English](TECHNICAL_DECISIONS.en.md)
+
 记录几个会影响架构的主要决定（简短 ADR 风格）。
 
 ## D1：用系统浏览器 `--app=` 而非内嵌内核（Electron）或 WebView2

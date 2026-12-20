@@ -1,5 +1,7 @@
 # 依赖
 
+> **语言 / Language**：简体中文 | [English](DEPENDENCIES.en.md)
+
 ## 运行环境
 
 - **Windows**：使用 Win32 原生接口（托盘、单实例 Mutex、Job Object）。

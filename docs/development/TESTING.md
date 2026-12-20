@@ -1,5 +1,7 @@
 # 测试
 
+> **语言 / Language**：简体中文 | [English](TESTING.en.md)
+
 ## 运行
 
 ```powershell

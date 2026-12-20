@@ -1,5 +1,7 @@
 # 第三方组件与归属
 
+> **语言 / Language**：简体中文 | [English](THIRD_PARTY_NOTICES.en.md)
+
 本项目自身以 [MIT](LICENSE) 发布。以下是随仓库分发的第三方代码及其授权。
 
 ## 1. DSH 官方命令行管理脚本

@@ -1,290 +1,278 @@
 # DSH Browser App Shell
 
-把 DeepSeek Harness 装进一个**便携**的 Windows 桌面程序，用你电脑上已有的浏览器内核开窗口。
+> **Language / 语言**: [简体中文](README.zh-CN.md) | English
 
-> **这不是 DSH 插件**，是一个独立的 Windows 桌面程序。它启动并托管官方 DSH 内核，
-> 本身不接入内核的插件体系、不需要 `dsh plugin` 安装。
+Package DeepSeek Harness (DSH) into a **portable** Windows desktop application that renders its window using the Chromium browser engine already installed on your machine.
 
-## 为什么做这个
+> **This is not a DSH plugin.** It is a standalone Windows desktop application that launches and manages the official DSH kernel. It does not hook into the kernel's plugin system and does not require `dsh plugin` installation.
 
-**Electron 架构**会**自带一份 Chromium**：程序本身就带浏览器内核，用户日常浏览器又是一份。
-当 DSH 同时执行浏览器自动化任务时，程序和自动化会各自拉起浏览器进程，**多份进程同时驻留，内存占用翻倍**。
+## Why Build This
 
-**WebView2 不内置内核**（复用系统 Edge 运行时），调得好也能省内存；
-但它的进程组与用户日常浏览器是分开的，想复用进程内存需要运行时版本、用户数据目录、环境配置都完全一致，
-条件繁琐，还要处理运行时版本随系统更新漂移的问题（详见 [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md)「WebView2 进程模型与合流条件」）。
+An **Electron architecture** **bundles its own copy of Chromium**: the app brings one browser engine, while your everyday browser runs another. When DSH simultaneously runs browser automation tasks, both the app and the automation workflow spin up separate browser processes, **keeping multiple browser engines resident and doubling memory usage**.
 
-本项目走第三条路：**用系统浏览器的 `--app=` 参数开窗口**——不新起一套浏览器进程，
-直接用用户已经在跑的那份。窗口没有地址栏、没有标签栏，看起来和原生应用一样。
-代价是机器上要有 Chromium 系浏览器（Chrome、Edge 通常都有）。
+**WebView2 does not bundle an engine** (it reuses the system Edge runtime), and when carefully tuned it can also save memory. However, its process group is separate from your everyday browser; merging process memory requires the runtime version, user data directory, and environment configuration to match identically, which is brittle and must contend with runtime version drift across system updates (see [docs/architecture/ARCHITECTURE.en.md](docs/architecture/ARCHITECTURE.en.md), "WebView2 Process Model and Convergence Conditions").
 
-便携化是附带的好处（数据、内核、工作区都在程序目录，整个文件夹拷走就能换机），
-但工程深度不亚于解决内存问题本身。
+This project takes a third path: **launching the window via the system browser's `--app=` flag**—without spawning a separate browser engine process, directly reusing the browser instance you already run. The window has no address bar or tab bar, so it looks and feels like a native app. The trade-off is that a Chromium-based browser (such as Chrome or Edge) must be installed on the machine.
 
-### 适合谁
+Portability is a companion benefit (data, kernel, and workspaces all live inside the application directory, so copying the folder moves everything to another machine), with engineering depth comparable to solving the memory problem itself.
 
-- **在使用 DSH 的同时需要它执行浏览器操作的人**：不想为此多开一份浏览器进程、多吃一倍内存。
-- **需要部分便携性的人**：把会话、工作区、插件配置和内核放在程序目录，换机器接着用。
-- **想用调试后台几个方便功能的人**：工作区体检、会话日志修复、内核/程序更新、环境变量管理等。
+### Who This Is For
 
-### 关于共用浏览器数据的隐私提示
+- **Users who run DSH alongside browser automation**: Avoid launching an extra browser engine process and doubling RAM consumption.
+- **Users who want portability**: Keep sessions, workspaces, plugin configs, and the kernel inside the app folder so you can move machines seamlessly.
+- **Users who want handy debug console utilities**: Workspace health checks, session log repair, kernel/app updates, environment variable management, and more.
 
-本程序默认用你日常浏览器的 profile 打开窗口，窗口里的页面数据（含登录态、token）
-与日常浏览共用同一份数据目录——**同 profile 下安装的浏览器扩展能读到它**。
+### Privacy Note on Sharing Your Browser Profile
 
-- 介意的话：用 `DSH_SHELL_BROWSER` 指向一个**专用浏览器副本**，
-  给 DSH 单独的浏览器插件、登录态和数据环境，DSH 的启动与自动化操作都跑在这个专属副本里。
-- 不介意的话：保持默认即可，确保你信任自己日常浏览器里的扩展。
+By default, this app opens its window using your everyday browser profile, so page data inside the window (including login state and tokens) shares the same data directory as your daily browsing—**browser extensions installed in that same profile can read it**.
 
-（传统 Electron 方案在 DSH 操作日常浏览器时同样存在较低的数据风险，原因类似；
-本项目的这一点不是新增问题，但应当让你知道。）
+- **If you want isolation**: Point `DSH_SHELL_BROWSER` to a **dedicated browser copy** to give DSH its own extensions, login state, and data environment. Both DSH launch and automation will run inside that dedicated copy.
+- **If you are fine with the default**: Keep the default setup and make sure you trust the extensions installed in your everyday browser.
 
-## 它能做什么
+(Traditional Electron setups also carry a lower-level form of similar exposure whenever DSH automates your daily browser; this is not a brand-new risk, but you should be aware of it.)
 
-- **一键开窗**：双击就启动，自动找到内核、起服务、打开窗口。窗口没有地址栏和标签栏，看起来就是一个独立应用。
-- **随身携带**：会话、配置、插件、内核全在程序自己的文件夹里，整个拷到 U 盘就能换台机器接着用（细节见「数据在哪」）。
-- **自动装内核**：第一次运行检查环境，缺内核自动下载；Node 版本不够会问你装不装（细节见「快速开始」）。
-- **自动更新**：运行目录下的 `update.exe` 检查新版本，有就下载替换，全程不需要手动解压。
-- **托盘常驻**：关窗口不退出，托盘图标可随时唤回；右键菜单能检查内核更新、打开调试后台。
-- **调试后台**：内置一个 Win32 原生控制台，四页签（状态 / 日志 / 工作区 / 操作），能看内核状态、日志、工作区路径是否有效，也能执行重启内核、改环境变量等操作。
-- **工作区体检**：扫描工作区配置，检查路径是否还存在；能看到每个工作区下有多少会话、有没有损坏。
+## What It Can Do
 
-## 快速开始
+- **One-Click Launch**: Double-click to start—automatically locates the kernel, starts the service, and opens a chromeless window without an address bar or tab bar.
+- **Carry Anywhere**: Sessions, configuration, plugins, and the kernel live inside the app's own folder; copy the folder to a USB drive to pick up on another machine (see "Where Data Lives").
+- **Automatic Kernel Setup**: Checks your environment on first run, downloads the kernel if missing, and prompts to install Node.js if your version is too old (see "Quick Start").
+- **Auto-Updater**: `update.exe` in the app directory checks for new releases and downloads/replaces files automatically—no manual unzipping needed.
+- **System Tray Resident**: Closing the window keeps the app in the system tray for instant recall; right-click the tray icon to check for kernel updates or open the debug console.
+- **Debug Console**: Built-in native Win32 console with four tabs (Status / Logs / Workspaces / Actions) to inspect kernel state, logs, and workspace paths, restart the kernel, edit environment variables, and run maintenance tasks.
+- **Workspace Health Check**: Scans workspace configurations to verify whether paths still exist, showing how many sessions belong to each workspace and whether any are damaged.
 
-### 方式一：安装包（推荐）
+## Quick Start
 
-从 [Releases](https://github.com/Ag2OY2O/dsh-browser-app-t-shell/releases) 下载 `setup.exe`，双击安装。
+### Option 1: Installer (Recommended)
 
-安装完成后会自动做三件事：
+Download `setup.exe` from [Releases](https://github.com/Ag2OY2O/dsh-browser-app-t-shell/releases) and double-click to install.
 
-1. 复制程序文件、创建快捷方式
-2. 检查内核，没有就下载最新版
-3. 检查 Node.js 版本。不够会弹窗问你要不要代为安装
-   - 同意：下载官方安装包装到系统，装完自动复检
-   - 不同意：提示你自己装好后重新运行，本窗口稍后自动关闭
+After installation, the setup wizard automatically performs three steps:
 
-全部就绪后弹窗告知，之后从开始菜单或桌面图标启动即可。
+1. Copies program files and creates shortcuts.
+2. Checks for the kernel and downloads the latest version if missing.
+3. Checks your Node.js version. If it is too old, a dialog asks whether you want the app to install it for you:
+   - **Yes**: Downloads and runs the official installer, then re-checks automatically.
+   - **No**: Prompts you to install Node.js manually and relaunch, then closes.
 
-**每次重装都会重新检查 Node**，不复用上次结果——中间可能被卸载或换了版本。
+Once ready, a dialog confirms completion, and you can launch from the Start Menu or Desktop shortcut.
 
-**卸载时会问你要不要保留数据**（会话、工作区、运行时状态）。选保留的话，重装后数据还在。
+**Every reinstall re-checks Node.js** instead of reusing cached results—Node may have been uninstalled or changed in the meantime.
 
-### 方式二：npm
+**During uninstallation, you will be asked whether to keep your data** (sessions, workspaces, runtime state). If you choose to keep it, your data remains intact after reinstalling.
+
+### Option 2: npm
 
 ```bash
 npm i -g dsh-browser-app-t-shell
 dsh-shell
 ```
 
-### 方式三：绿色版
+### Option 3: Portable Zip
 
-下载 zip 解压到任意目录，双击 `dsh-local-shell.exe`。数据会自动落在同目录的 `data/` 下。
+Download the zip archive, extract it anywhere, and double-click `dsh-local-shell.exe`. All data is stored under `data/` in the same directory.
 
-## 数据在哪
+## Where Data Lives
 
-全部在程序目录内，不写系统目录，不碰注册表里的用户数据：
+Everything stays inside the application directory—nothing is written to system directories or user-data registry keys:
 
-| 目录 | 内容 |
+| Directory | Contents |
 |---|---|
-| `data/` | 会话、凭据、插件、配置 |
-| `kernels/` | DeepSeek Harness 内核（按需下载） |
-| `runtime/` | 运行时状态（端口、锁文件、日志） |
-| `workspaces/` | 工作区目录 |
+| `data/` | Sessions, credentials, plugins, configuration |
+| `kernels/` | DeepSeek Harness kernel (downloaded on demand) |
+| `runtime/` | Runtime state (port, lock files, logs) |
+| `workspaces/` | Workspace directories |
 
-把整个文件夹搬走就行。**唯一的前提**：目标电脑要能读到这些路径，所以放在 U 盘、移动硬盘、任意本地目录都可以。
+Simply copy the entire folder to move machines. **The only requirement** is that the target machine can read these paths—USB drives, external drives, or any local directory all work.
 
-### AGENTS.md 放哪
+### Where to Put `AGENTS.md`
 
-DSH 会读 AGENTS.md 来了解你的偏好和约定。**在程序目录内有两个位置可以放**，都是全局生效、对所有会话起作用：
+DSH reads `AGENTS.md` to learn your preferences and conventions. **Two locations inside the app directory are supported**, both taking effect globally across all sessions:
 
-| 位置 | 说明 |
+| Location | Notes |
 |---|---|
-| `data/AGENTS.md` | **推荐**。文件直接放在 `data/` 下即可，目录本来就有 |
-| `data/agents/AGENTS.md` | 也可以放这里。这个子目录默认不存在，需要时自己建一个 |
+| `data/AGENTS.md` | **Recommended**. Place it directly in `data/`, which already exists. |
+| `data/agents/AGENTS.md` | Also supported. Create this subdirectory yourself if needed. |
 
-两个位置都会被读取，同时存在就都生效。日常用 `data/AGENTS.md` 最省事。
+Both locations are read; if both exist, both apply. `data/AGENTS.md` is the simplest option for daily use.
 
-**为什么不用默认的 `~/.agents/`**：DSH 原本把「跨 Agent 共享的」全局配置放在用户家目录 `~/.agents/`。
-那在程序目录之外——把程序拷到另一台机器，这份配置不会跟着走，还会读到那台机器上的旧文件。
-本程序启动内核时显式指向 `data/agents/`，所以**配置全在程序目录内，整体搬走就完整迁移**。
+**Why not the default `~/.agents/`**: Upstream DSH stores cross-agent shared config in the user home directory `~/.agents/`. That sits outside the app directory—copying the folder to another machine would leave it behind and pick up stale files on the new machine. This app explicitly points the kernel to `data/agents/`, so **all configuration stays inside the app directory for complete portability**.
 
-**想改回共享？留了开关。**
+**Want to switch back to shared mode? There is a toggle.**
 
-上面那个默认位置是可以改的。设置环境变量：
+Set the following environment variable to override the default location:
 
 ```
-DSH_LOCAL_SHELL_AGENTS_HOME=<你想用的目录>
+DSH_LOCAL_SHELL_AGENTS_HOME=<your preferred directory>
 ```
 
-| 设成什么 | 效果 |
+| Value | Effect |
 |---|---|
-| （不设） | `data/agents/`，便携优先（默认） |
-| `~/.agents` | 跟本机其他 Agent 共用同一份配置与技能 |
-| 任意绝对/相对路径 | 用你指定的 |
+| *(unset)* | `data/agents/`, portable-first (default) |
+| `~/.agents` | Share config and skills with other agents on this machine |
+| Any absolute/relative path | Use your custom path |
 
-**这个变量同时管两处**，行为一致：
+**This variable controls both paths together**:
 
-| 内核读什么 | 路径 |
+| Kernel Reads | Path |
 |---|---|
-| AGENTS.md | `<该目录>/AGENTS.md` |
-| 技能库 | `<该目录>/skills` |
+| `AGENTS.md` | `<dir>/AGENTS.md` |
+| Skills library | `<dir>/skills` |
 
-所以想要「便携但跟别人共享技能」这种混搭是不行的——两处一起走。这是内核的设计（那两样东西本就同源）。
+Mixing "portable `AGENTS.md` + shared skills" is not supported—both follow the same root by kernel design.
 
-**项目级 AGENTS.md**（放在具体项目目录里的那种）不受影响，仍然跟随工作区正常读取。
-注意：如果把工作区设成用户家目录，那 `~/AGENTS.md` 也会被读到——这是 DSH 的既定行为。
+**Project-level `AGENTS.md`** (placed inside individual project directories) is unaffected and continues to follow each workspace. Note that if a workspace is set to your user home directory, `~/AGENTS.md` will still be read as standard DSH behavior.
 
-### 技能也从哪读
+### Where Skills Are Loaded From
 
-DSH 扫描技能有若干个根，本程序下全部在内或可控：
+DSH scans several skill roots, all contained or controllable under this app:
 
-| 根 | 路径 | 说明 |
+| Root | Path | Notes |
 |---|---|---|
-| 项目 | `<项目>/.dsh/skills` | 跟着工作区走 |
-| 项目 | `<项目>/.agents/skills` | 同上 |
-| 用户（内核） | `data/skills` | 便携 |
-| **用户（共享）** | **`data/agents/skills`** | **跟随上面的 `DSH_LOCAL_SHELL_AGENTS_HOME`** |
-| 自定义 | `customSkillDirs` | 你自己在配置里加的 |
-| 内置 | 内核自带 | 在核内，跟程序目录一起走 |
+| Project | `<project>/.dsh/skills` | Follows the workspace |
+| Project | `<project>/.agents/skills` | Same as above |
+| User (kernel) | `data/skills` | Portable |
+| **User (shared)** | **`data/agents/skills`** | **Controlled by `DSH_LOCAL_SHELL_AGENTS_HOME` above** |
+| Custom | `customSkillDirs` | Configured by you |
+| Built-in | Bundled in kernel | Inside `kernels/`, travels with the app directory |
 
-所以**技能默认也是便携的**，且和 AGENTS.md 用同一个开关——设了 `DSH_LOCAL_SHELL_AGENTS_HOME`，两者一起改。
+Skills are therefore **portable by default** and share the same `DSH_LOCAL_SHELL_AGENTS_HOME` switch as `AGENTS.md`.
 
-## 插件
+## Plugins
 
-插件装在 `data/profiles/<名字>/node_modules/` 下，跟程序一起搬走。
+Plugins are installed under `data/profiles/<name>/node_modules/` and travel with the app directory.
 
-### 装插件的正确方式
+### How to Install Plugins Correctly
 
-**在程序界面里装**（推荐）：程序启动的内核会自动把数据目录指向它自己的 `data/`，装完就落在里面。
+**Via the app UI (recommended)**: The kernel launched by this app automatically points its data directory to `data/`, so plugins installed through the UI land in the right place.
 
-**用命令行装**时必须显式指定数据目录，否则会装到你系统里另一个 DeepSeek Harness 上：
+**Via the command line**: You must explicitly set the data directory, otherwise the plugin will install into another DeepSeek Harness installation on your system:
 
 ```powershell
-$env:DSH_HOME = "<程序目录>\data"
-node kernels\<版本>\node_modules\@deepseek-ai\dsh\lib\bin.js plugin --profile web add <包名>
+$env:DSH_HOME = "<app-dir>\data"
+node kernels\<version>\node_modules\@deepseek-ai\dsh\lib\bin.js plugin --profile web add <package-name>
 ```
 
 ```bash
 # Git Bash / WSL
-DSH_HOME="<程序目录>/data" \
-  node kernels/<版本>/node_modules/@deepseek-ai/dsh/lib/bin.js plugin --profile web add <包名>
+DSH_HOME="<app-dir>/data" \
+  node kernels/<version>/node_modules/@deepseek-ai/dsh/lib/bin.js plugin --profile web add <package-name>
 ```
 
-> ⚠️ **不要**直接运行 `dsh plugin ...`。那样它读不到数据目录设定，会把插件装到你系统里已有的 DeepSeek Harness 安装中。
+> ⚠️ **Do not** run `dsh plugin ...` directly. Without `DSH_HOME`, it will install plugins into your system's existing DeepSeek Harness installation instead of this portable directory.
 
-## 设置（全部可选）
+## Configuration (All Optional)
 
-不改任何设置也能正常用。想定制的话，下面是支持的环境变量：
+Works out of the box with zero configuration. Optional environment variables:
 
-| 变量 | 作用 | 默认值 |
+| Variable | Purpose | Default |
 |---|---|---|
-| `DSH_LOCAL_SHELL_KERNEL` | 指定内核目录 | 自动找 `kernels/` 下最新的 |
-| `DSH_LOCAL_SHELL_DATA_ROOT` | 数据根目录 | `<程序目录>/data` |
-| `DSH_LOCAL_SHELL_PORT` | 端口 | 3080，被占用会自动往后找 |
-| `DSH_LOCAL_SHELL_PROFILE` | 内核配置名 | `web` |
-| `DSH_SHELL_BROWSER` | 指定浏览器程序 | 系统默认浏览器（**必须是 Chromium 内核**） |
+| `DSH_LOCAL_SHELL_KERNEL` | Specify kernel directory | Auto-detect latest under `kernels/` |
+| `DSH_LOCAL_SHELL_DATA_ROOT` | Data root directory | `<app-dir>/data` |
+| `DSH_LOCAL_SHELL_PORT` | Port | `3080` (auto-increments if occupied) |
+| `DSH_LOCAL_SHELL_PROFILE` | Kernel profile name | `web` |
+| `DSH_SHELL_BROWSER` | Specify browser executable | System default browser (**must be Chromium-based**) |
 
-## 更新
+## Updating
 
-运行程序目录下的 `update.exe`，它会：
+Run `update.exe` in the app directory. It will:
 
-1. 读当前版本
-2. 去 GitHub 查最新版本，一样就直接退出
-3. 下载新版本压缩包
-4. 替换程序文件（替换失败会自动回滚）
+1. Read the current version.
+2. Check GitHub for the latest release and exit immediately if already up to date.
+3. Download the new release archive.
+4. Replace program files (automatically rolls back on failure).
 
-过程中出错会写 `runtime/update.log`，不会静默失败。
+Any errors are written to `runtime/update.log`—never silently swallowed.
 
-## 从源码构建
+## Building from Source
 
 ```bash
-# 主程序
+# Main app
 cd src/tauri
-cargo install tauri-cli --version "^2" --locked   # 首次需要
+cargo install tauri-cli --version "^2" --locked   # First time only
 cargo tauri build
 
-# 更新器
+# Updater
 cd src/updater
 cargo build --release
 
-# 打发布包
-node tools/package-release.js --tag v<版本>
+# Package release
+node tools/package-release.js --tag v<version>
 ```
 
-需要 Rust 工具链和 Node.js 20+。
+Requires the Rust toolchain and Node.js 20+.
 
-## 项目结构
+## Project Structure
 
 ```
-src/tauri/     Rust 主程序：窗口、托盘、进程管理、调试后台
-src/updater/   Rust 更新器：检查版本、下载、替换文件
-src/shell/     Node 中间层：找内核、启动、健康检查
-tools/         构建与维护脚本
-npm/           npm 包装包
+src/tauri/     Rust main app: window, tray, process management, debug console
+src/updater/   Rust updater: version check, download, file replacement
+src/shell/     Node middleware: kernel discovery, launch, health checks
+tools/         Build and maintenance scripts
+npm/           npm wrapper package
 ```
 
-三层各管各的，中间层挂了主程序不跟着挂，内核挂了可以单独重启。
+Each of the three layers is isolated: if the middleware crashes, the main app stays alive; if the kernel crashes, it can be restarted independently.
 
-## 已知限制
+## Known Limitations
 
-| 限制 | 说明 |
+| Limitation | Details |
 |---|---|
-| 仅 Windows | 依赖 Windows 原生接口（托盘、任务栏身份、进程管理） |
-| 需要 Node.js | 内核是 Node 程序，安装时会检查 |
-| 首次安装较慢 | 内核依赖体积大，网络慢时可能要等十几分钟 |
-| 高 DPI 未适配 | 高分屏缩放下界面元素偏小 |
-| 更新需网络 | `update.exe` 要能访问 GitHub Releases |
-| **浏览器 profile 共用** | 窗口跑在你日常浏览器的同一个 profile 里，DSH 页面数据（含 token、会话索引）存在该 profile 的 localStorage。**同 profile 下安装的浏览器扩展能读到它**。介意的话用 `DSH_SHELL_BROWSER` 指向一个专用浏览器副本，或装个独立 profile 的浏览器专门跑本程序 |
-| **凭据明文随盘走** | `data/` 里的凭据与全部会话是明文的。拷到 U 盘就等于随身携带明文凭据——**盘丢了数据就泄露了**。建议放在加密容器（BitLocker / VeraCrypt）里 |
-| **换端口会丢登录态** | 端口被占用时会自动往后找，但 origin 变了，浏览器里存的那份 DSH 登录态失效，需要重新登录 |
-| **建议装在用户目录** | 安装向导可以改安装路径。但请不要装到 `C:\Program Files\` —— 数据目录 `data/`、`kernels/` 都在安装目录内，那里默认没有写权限。装到默认的 `%LOCALAPPDATA%` 或任意用户可写目录 |
+| Windows only | Relies on native Windows APIs (tray, taskbar identity, process management). |
+| **Chinese-only UI** | The tray menu, debug console, first-run wizard, and dialogs are currently in Chinese only. Supporting other languages requires substantial layout and structural adjustments to the custom Win32 UI; as a solo developer, I do not have the bandwidth for multi-language UI localization until the project matures further. |
+| Requires Node.js | The DSH kernel is a Node.js application; checked during setup. |
+| Slow first install | Kernel dependencies are large and may take 10+ minutes on slow connections. |
+| High-DPI not adapted | UI elements appear small on high-DPI scaled displays. |
+| Network required for updates | `update.exe` needs access to GitHub Releases. |
+| **Shared browser profile** | The window runs in your everyday browser profile; DSH page data (including tokens and session indexes) is stored in that profile's `localStorage`. **Extensions installed in the same profile can read it.** If this concerns you, set `DSH_SHELL_BROWSER` to a dedicated browser copy or separate profile. |
+| **Plaintext credentials on portable media** | Credentials and all sessions in `data/` are stored in plaintext. Copying the folder to a USB drive means carrying plaintext credentials—**if the drive is lost, data is exposed**. Use an encrypted container (BitLocker / VeraCrypt). |
+| **Port change resets login state** | If the default port is occupied, the app increments to the next available port, changing the origin and invalidating the browser's saved DSH login state (requiring re-login). |
+| **Install in a user-writable directory** | The installer allows changing the install path, but do **not** install into `C:\Program Files\`—`data/` and `kernels/` live inside the install directory, where standard users lack write permissions. Use the default `%LOCALAPPDATA%` or any user-writable directory. |
 
-## 常见问题
+## FAQ
 
-**Q：双击没反应？**
-A：看 `runtime/debugger.log`，启动失败都会写在那里。
+**Q: Double-clicking does nothing?**
+A: Check `runtime/debugger.log`; all startup failures are logged there.
 
-**Q：窗口打不开，提示找不到浏览器？**
-A：本程序依赖 Chromium 内核的浏览器（Chrome / Edge / Tabbit 等）。可以用 `DSH_SHELL_BROWSER` 指定路径。
+**Q: The window won't open and says no browser was found?**
+A: This app requires a Chromium-based browser (Chrome / Edge / Tabbit, etc.). You can specify the executable path with `DSH_SHELL_BROWSER`.
 
-**Q：能同时开两个吗？**
-A：不能。已做单实例保护，第二次启动会把已有窗口唤到前面。
+**Q: Can I run two instances at once?**
+A: No. Single-instance protection is enforced; launching a second time brings the existing window to the foreground.
 
-**Q：删了 `data/` 会怎样？**
-A：会话和插件配置全部丢失，相当于全新安装。内核在 `kernels/` 里，不受影响。
+**Q: What happens if I delete `data/`?**
+A: All sessions and plugin configs are lost, equivalent to a fresh install. The kernel in `kernels/` is unaffected.
 
-**Q：我已经装了 Node，能不能跳过安装？**
-A：能。首次运行引导发现 Node 版本不够会弹窗询问，点「否」就会跳过并退出，之后你自己装好对应版本再运行本程序即可。每次重装都会重新检测，不复用上次结果。
+**Q: I already have Node.js installed—can I skip the installer prompt?**
+A: Yes. If the first-run check detects an older Node version and prompts you, clicking "No" skips installation and exits so you can install the required version yourself and relaunch. Every reinstall re-checks Node rather than caching prior results.
 
-**Q：skill 和 MCP 也跟着项目走吗？**
-A：MCP 配置在 `data/profiles/` 里，跟着走。skill 稍有不同——内核会扫好几个位置：
-- `<项目>/data/skills/`、`<工作区>/.dsh/skills/` → **在项目内，跟着走**
-- `~/.agents/skills/` → **在项目外**（跨工具共享的全局目录，不跟着项目）
+**Q: Do skills and MCP configs travel with the portable folder?**
+A: MCP configs live in `data/profiles/` and travel with the app. Skills are scanned from multiple locations:
+- `<app>/data/skills/`, `<workspace>/.dsh/skills/` → **Inside the app/workspace, portable**
+- `~/.agents/skills/` → **Outside the app** (global cross-tool directory, not portable)
 
-想让 skill 完全跟着 U 盘走，放进 `data/skills/`。放在 `~/.agents/skills/` 的那些换机器时要另外带。
+To keep skills fully portable on a USB drive, place them in `data/skills/`. Anything in `~/.agents/skills/` must be copied separately when switching machines.
 
-## 文档
+## Documentation
 
-| 文档 | 内容 |
+| Document | Contents |
 |---|---|
-| [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) | 三层结构、模块职责、启动时序、锁与 Job、数据根、技术取舍（含 WebView2 对比） |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | 开发环境、测试、代码规范、提交与 PR 流程 |
-| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | 社区行为准则 |
-| [SUPPORT.md](SUPPORT.md) | 遇到问题怎么找帮助、先做什么排查 |
-| [SECURITY.md](SECURITY.md) | 安全问题怎么报告、本项目的安全边界 |
-| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 第三方代码与授权归属 |
-| [ROADMAP.md](ROADMAP.md) | 已确认方向、正在做、探索中与明确不做的事 |
-| [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
-| [LICENSE](LICENSE) | MIT 许可证 |
+| [docs/architecture/ARCHITECTURE.en.md](docs/architecture/ARCHITECTURE.en.md) | Three-layer architecture, module responsibilities, startup sequence, locks & Job Objects, data roots, technical trade-offs (including WebView2 comparison) |
+| [CONTRIBUTING.en.md](CONTRIBUTING.en.md) | Development environment, testing, code style, commit and PR workflow |
+| [CODE_OF_CONDUCT.en.md](CODE_OF_CONDUCT.en.md) | Community Code of Conduct |
+| [SUPPORT.en.md](SUPPORT.en.md) | How to get help and initial troubleshooting steps |
+| [SECURITY.en.md](SECURITY.en.md) | Reporting security issues and security boundaries |
+| [THIRD_PARTY_NOTICES.en.md](THIRD_PARTY_NOTICES.en.md) | Third-party code and license attributions |
+| [ROADMAP.en.md](ROADMAP.en.md) | Confirmed plans, in-progress work, explorations, and explicit non-goals |
+| [CHANGELOG.en.md](CHANGELOG.en.md) | Version changelog |
+| [LICENSE](LICENSE) | MIT License |
 
-## 贡献
+## Contributing
 
-欢迎提 [Issue](https://github.com/Ag2OY2O/dsh-browser-app-t-shell/issues) 和 Pull Request。
-无论是报告问题、改进文档，还是修一个 bug、加一个功能，都会认真看、认真处理并给出答复——
-希望这个项目在大家的协作下越来越好。
+[Issues](https://github.com/Ag2OY2O/dsh-browser-app-t-shell/issues) and Pull Requests are welcome. Whether you're reporting a bug, improving documentation, fixing a defect, or adding a feature, every contribution will be reviewed and responded to—we hope to make this project better together.
 
-参与方式与开发规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+See [CONTRIBUTING.en.md](CONTRIBUTING.en.md) for participation guidelines and development conventions.
 
-## 许可
+## License
 
-MIT，见 [LICENSE](LICENSE)。
+MIT — see [LICENSE](LICENSE).

@@ -1,8 +1,10 @@
 # 支持
 
+> **语言 / Language**：简体中文 | [English](SUPPORT.en.md)
+
 ## 先看文档
 
-多数问题在 [README](README.md) 里已经覆盖：
+多数问题在 [README](README.zh-CN.md) 里已经覆盖：
 
 | 我想知道 | 看哪里 |
 |---|---|

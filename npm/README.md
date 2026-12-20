@@ -1,5 +1,7 @@
 # dsh-browser-app-t-shell
 
+> **语言 / Language**：简体中文 | [English](README.en.md)
+
 Portable DSH desktop shell — 用系统浏览器的 `--app` 模式开窗，零 WebView2。
 
 ## 安装

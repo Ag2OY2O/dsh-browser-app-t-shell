@@ -1,5 +1,7 @@
 # 故障排查
 
+> **语言 / Language**：简体中文 | [English](TROUBLESHOOTING.en.md)
+
 按「先看哪里」→「常见原因」的顺序整理。
 
 ## 启动类
