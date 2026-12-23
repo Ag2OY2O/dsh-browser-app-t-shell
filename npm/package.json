@@ -1,6 +1,6 @@
 {
   "name": "dsh-browser-app-t-shell",
-  "version": "0.1.1-rc1",
+  "version": "0.1.1-rc2",
   "description": "Portable DSH desktop shell using the system browser's --app mode (zero WebView2). Installs the Windows app from GitHub Releases.",
   "license": "MIT",
   "repository": "https://github.com/Ag2OY2O/dsh-browser-app-t-shell",
@@ -32,6 +32,6 @@
     "x64"
   ],
   "dshShell": {
-    "releaseTag": "v0.1.1-rc1"
+    "releaseTag": "v0.1.1-rc2"
   }
 }

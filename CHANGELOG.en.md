@@ -4,6 +4,27 @@
 
 This project follows Semantic Versioning. Date format: `YYYY-MM-DD`.
 
+## [0.1.1-rc2] - 2026-12-23
+
+### Added
+
+- **Kernel cleanup**: New "Kernel cleanup…" button on the debug console Actions page — lists kernel
+  versions under `<app>/kernels/` (version, disk size, default), lets you tick versions and uninstalls
+  them after a second confirmation; versions in use (running or pinned via environment variable) cannot
+  be ticked, the last remaining version cannot be deleted, and the removal is written to
+  `runtime/debugger.log` (visible in the Logs page).
+- **Session ownership diagnostics**: Workspace check, session repair and one-click portable migration
+  reports now include a read-only audit of "unregistered / misattributed / dual-owned" sessions
+  (comparing session header cwd against workspace.json sessionIds); the status area shows
+  "ownership issues N". Read-only: ownership is never changed automatically.
+- **English docs**: English versions (`.en.md`) added for the README and main docs; the root README is
+  now English by default and the Chinese version moved to `README.zh-CN.md`.
+
+### Fixed
+
+- `tools/publish-npm.js`: pre-release versions now pass `--tag next` automatically, validation moved
+  before writing files, and the dist-tag is included in the pre-publish summary.
+
 ## [0.1.1-rc1] - 2026-12-17
 
 ### Added
