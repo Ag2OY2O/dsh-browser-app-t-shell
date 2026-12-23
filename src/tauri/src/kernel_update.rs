@@ -81,6 +81,147 @@ pub fn installed_kernels() -> Vec<String> {
     out
 }
 
+/// 一个可清理的内核版本（内核清理对话框用）。
+pub struct KernelVersionInfo {
+    pub version: String,
+    /// 目录路径（含 version 子目录）
+    pub dir: std::path::PathBuf,
+    /// 目录大小（字节）
+    pub size: u64,
+    /// 是否当前正在使用（运行中内核 / 环境变量显式指定）→ 禁止勾选
+    pub in_use: bool,
+    /// 是否为 kernel-locator 的默认选择（版本号最高且合法）
+    pub is_default: bool,
+}
+
+/// 递归统计目录大小（跳过不可读项，不抛错）。
+fn dir_size(root: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(md) = std::fs::metadata(&p) {
+                total = total.saturating_add(md.len());
+            }
+        }
+    }
+    total
+}
+
+/// 当前运行的内核目录（来自 runtime/shell-state.json 的 kernelDir），读不到返回 None。
+fn running_kernel_dir() -> Option<std::path::PathBuf> {
+    let root = crate::debugger::project_root();
+    let s = std::fs::read_to_string(root.join("runtime/shell-state.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    let k = v.get("kernelDir")?.as_str()?.trim();
+    if k.is_empty() { None } else { Some(std::path::PathBuf::from(k)) }
+}
+
+/// 环境变量 DSH_LOCAL_SHELL_KERNEL 指向的目录（可能是版本目录或容器）。
+fn env_kernel_dir() -> Option<std::path::PathBuf> {
+    let v = std::env::var("DSH_LOCAL_SHELL_KERNEL").ok()?;
+    let t = v.trim();
+    if t.is_empty() { None } else { Some(std::path::PathBuf::from(t)) }
+}
+
+/// 列出 <程序目录>/kernels/ 下的内核版本（带大小 / 使用状态）。
+/// 只列项目内 kernels/；环境变量指向的外部目录不在「项目内下载的」范围内。
+pub fn list_kernel_versions() -> Vec<KernelVersionInfo> {
+    let root = crate::debugger::project_root().join("kernels");
+    let running = running_kernel_dir();
+    let env_dir = env_kernel_dir();
+    let mut out: Vec<KernelVersionInfo> = Vec::new();
+    let Ok(rd) = std::fs::read_dir(&root) else { return out };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if semver::Version::parse(&name).is_err() { continue; }
+        let dir = e.path();
+        if !dir.is_dir() || !looks_like_kernel_dir(&dir) { continue; }
+        let in_use = running.as_ref().map(|r| *r == dir).unwrap_or(false)
+            || env_dir.as_ref().map(|r| *r == dir || r.parent() == Some(dir.as_path()) || **r == dir.join(&name)).unwrap_or(false);
+        out.push(KernelVersionInfo {
+            version: name,
+            dir: dir.clone(),
+            size: dir_size(&dir),
+            in_use,
+            is_default: false,
+        });
+    }
+    // 默认选择 = 版本最高（与 kernel-locator 一致）
+    out.sort_by(|a, b| {
+        let (pa, pb) = (semver::Version::parse(&a.version), semver::Version::parse(&b.version));
+        match (pa, pb) { (Ok(x), Ok(y)) => x.cmp(&y), _ => a.version.cmp(&b.version) }
+    });
+    if let Some(last) = out.last_mut() { last.is_default = true; }
+    out
+}
+
+/// 卸载指定内核版本目录（内核清理）。
+///
+/// 保护：
+///   · 正在使用（运行中 / 环境变量指定）一律拒绝删除；
+///   · 最后剩下一个可用内核时拒绝删除（除非一个都不剩也愿意——不允许，避免把程序清成不可用）；
+///   · 目录不存在 / 删除失败如实返回，不静默。
+/// 结果写 debugger.log，日志页可见。
+pub fn uninstall_kernel_versions(versions: &[String]) -> Result<String, String> {
+    if versions.is_empty() { return Err("没有勾选任何版本。".to_string()); }
+    let all = list_kernel_versions();
+    let by_ver: std::collections::HashMap<&str, &KernelVersionInfo> =
+        all.iter().map(|k| (k.version.as_str(), k)).collect();
+
+    let mut targets: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    // 校验
+    for v in versions {
+        let Some(info) = by_ver.get(v.as_str()) else {
+            errors.push(format!("未找到内核版本 {}，跳过。", v));
+            continue;
+        };
+        if info.in_use {
+            errors.push(format!("{} 正在使用中（运行中或环境变量指定），拒绝删除。", v));
+            continue;
+        }
+        targets.push(v.clone());
+    }
+    if targets.is_empty() {
+        return Err(if errors.is_empty() { "没有可删除的版本。".to_string() } else { errors.join("\n") });
+    }
+    // 最后一版保护：删除后至少还要剩 1 个
+    let remaining = all.iter().filter(|k| !targets.contains(&k.version)).count();
+    if remaining == 0 {
+        return Err("拒绝删除：这是最后一个内核版本，删掉后程序将无法启动内核。".to_string());
+    }
+    let mut removed: Vec<String> = Vec::new();
+    for v in &targets {
+        let info = by_ver.get(v.as_str()).unwrap();
+        crate::debugger::log_line(&format!("[kernel-clean] 正在删除内核 {} -> {}", v, info.dir.display()));
+        match std::fs::remove_dir_all(&info.dir) {
+            Ok(()) => {
+                removed.push(v.clone());
+                crate::debugger::log_line(&format!("[kernel-clean] 已删除内核 {}（{} 字节）", v, info.size));
+            }
+            Err(e) => {
+                let msg = format!("删除 {} 失败：{}", v, e);
+                crate::debugger::log_line(&format!("[kernel-clean] {}", msg));
+                errors.push(msg);
+            }
+        }
+    }
+    let mut report = String::new();
+    if !removed.is_empty() {
+        report.push_str(&format!("已删除 {} 个内核版本：{}\n", removed.len(), removed.join("、")));
+    }
+    if !errors.is_empty() {
+        report.push_str(&format!("未删除 / 失败：\n{}\n", errors.join("\n")));
+    }
+    if removed.is_empty() && !errors.is_empty() { return Err(report); }
+    Ok(report)
+}
+
 /// 查 npm dist-tags 全部通道，返回 (通道名, 版本) 列表；失败返回 Err。
 /// 【实测】@deepseek-ai/dsh 的 dist-tags 是 {alpha, latest, next}，**没有 rc 键**。
 /// 早先查 .rc 永远拿到空值，误判成"网络失败"。改为全量取回后按 semver 挑最高。

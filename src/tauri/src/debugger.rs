@@ -66,6 +66,7 @@ const IDC_ACT_CLOSE_SELF: i32 = 6011;   // 关闭调试后台（本进程）
 const IDC_ACT_SELF_UPDATE: i32 = 6012;
 const IDC_ACT_MIGRATE: i32 = 6013;   // 【C3】一键便携化（迁移会话/工作区到 data/）
 const IDC_ACT_REPAIR: i32 = 6014;    // 【C4】会话日志修复（扫描+修复 seq 撞车）
+const IDC_ACT_KERNEL_CLEAN: i32 = 6015; // 【A15】内核清理（列出内核版本，勾选后删除）
 const CHILD_LOG: i32 = 2002;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 // EDIT 多行只读 + 垂直滚动（阶段 1 的日志区）
@@ -1588,6 +1589,202 @@ const EDITABLE_VARS: [(&str, &str); 5] = [
 ///
 /// 为什么不复用 confirm.rs：那个是「输入关键词确认」，这里是「输入实际值」，
 /// 语义不同。但底层窗口逻辑相同，所以复用同一套 Win32 调用方式。
+/// 【A15】内核清理对话框：列出 kernels/ 下的内核版本，勾选后返回被选中的版本号。
+///
+/// 返回 Some(versions) = 用户确认（至少勾了一个且未被禁用的）；
+/// None = 取消。
+///
+/// 运行中 / 环境变量指定的内核（in_use）**禁止勾选**（复选按钮置灰 + 文案标注）。
+fn kernel_clean_dialog(items: &[crate::kernel_update::KernelVersionInfo]) -> Option<Vec<String>> {
+  unsafe {
+    use std::ffi::c_void;
+    type Hwnd = *mut c_void;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExW(ex: u32, cls: *const u16, t: *const u16, st: u32,
+            x: i32, y: i32, w: i32, h: i32, parent: Hwnd, menu: *mut c_void,
+            inst: *mut c_void, param: *mut c_void) -> Hwnd;
+        fn RegisterClassW(wc: *const WndClassEx) -> u16;
+        fn GetModuleHandleW(n: *const u16) -> *mut c_void;
+        fn ShowWindow(h: Hwnd, c: i32) -> i32;
+        fn UpdateWindow(h: Hwnd) -> i32;
+        fn IsWindow(h: Hwnd) -> i32;
+        fn DestroyWindow(h: Hwnd) -> i32;
+        fn GetMessageW(m: *mut MsgEx, h: Hwnd, a: u32, b: u32) -> i32;
+        fn TranslateMessage(m: *const MsgEx) -> i32;
+        fn DispatchMessageW(m: *const MsgEx) -> isize;
+        fn PostQuitMessage(c: i32);
+        fn GetDlgItem(h: Hwnd, id: i32) -> Hwnd;
+        fn SendMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
+        fn EnableWindow(h: Hwnd, e: i32) -> i32;
+        fn GetSystemMetrics(i: i32) -> i32;
+        fn IsDialogMessageW(h: Hwnd, m: *const MsgEx) -> i32;
+        fn PeekMessageW(m: *mut MsgEx, h: Hwnd, a: u32, b: u32, r: u32) -> i32;
+        fn GetWindowLongPtrW(h: Hwnd, i: i32) -> isize;
+        fn SetWindowLongPtrW(h: Hwnd, i: i32, v: isize) -> isize;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateFontW(a: i32,b: i32,c_: i32,d: i32,e: i32,f: u32,g: u32,hh: u32,i: u32,j: u32,k: u32,l: u32,m: u32,n: *const u16) -> *mut c_void;
+    }
+
+    #[repr(C)]
+    struct WndClassEx {
+        style: u32,
+        lpfn: Option<unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize>,
+        cls_extra: i32, wnd_extra: i32,
+        inst: *mut c_void, icon: *mut c_void, cursor: *mut c_void,
+        bg: *mut c_void, menu: *const u16, cls_name: *const u16,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct MsgEx { hwnd: Hwnd, msg: u32, wp: usize, lp: isize, time: u32, x: i32, y: i32 }
+    #[repr(C)]
+    struct CreateStructEx { params: *mut c_void, inst: *mut c_void, menu: *mut c_void,
+        parent: Hwnd, cy: i32, cx: i32, y: i32, x: i32, style: i32,
+        name: *const u16, class: *const u16, ex: u32 }
+
+    fn w(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
+
+    const IDC_OK: i32 = 8210;
+    const IDC_CANCEL: i32 = 8211;
+    const CHECK_BASE: i32 = 8220; // 复选框 id = 8220 + i
+    const GWLP: i32 = -21;
+
+    // 结果放全局，由 WM_COMMAND 写；None = 取消 / 未选
+    static RESULT: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+    static ITEMS: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+    {
+        let mut it = ITEMS.lock().unwrap();
+        it.clear();
+        for it0 in items { it.push((it0.version.clone(), it0.in_use)); }
+    }
+
+    struct St { ok: bool }
+    let st = Box::into_raw(Box::new(St { ok: false }));
+
+    unsafe extern "system" fn proc(h: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
+        #[link(name = "user32")]
+        extern "system" {
+            fn DefWindowProcW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
+            fn GetDlgItem(h: Hwnd, id: i32) -> Hwnd;
+            fn DestroyWindow(h: Hwnd) -> i32;
+            fn PostQuitMessage(c: i32);
+            fn SendMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
+            fn GetWindowLongPtrW(h: Hwnd, i: i32) -> isize;
+            fn SetWindowLongPtrW(h: Hwnd, i: i32, v: isize) -> isize;
+        }
+        match m {
+            0x0001 => {
+                let cs = &*(lp as *const CreateStructEx);
+                SetWindowLongPtrW(h, GWLP, cs.params as isize);
+                0
+            }
+            0x0111 => {
+                let id = (wp & 0xFFFF) as i32;
+                let code = ((wp >> 16) & 0xFFFF) as u16;
+                if code == 0 {
+                    if id == IDC_OK {
+                        let mut picked: Vec<String> = Vec::new();
+                        for (i, it) in ITEMS.lock().unwrap().iter().enumerate() {
+                            if it.1 { continue; } // in_use 禁止
+                            let chk = GetDlgItem(h, CHECK_BASE + i as i32);
+                            if !chk.is_null() {
+                                let v = SendMessageW(chk, 0x00F0, 0, 0); // BM_GETCHECK
+                                if v == 1 { // BST_CHECKED
+                                    picked.push(it.0.clone());
+                                }
+                            }
+                        }
+                        RESULT.lock().unwrap().replace(picked);
+                        DestroyWindow(h);
+                    } else if id == IDC_CANCEL {
+                        RESULT.lock().unwrap().replace(Vec::new());
+                        DestroyWindow(h);
+                    }
+                }
+                0
+            }
+            0x0007 => {
+                RESULT.lock().unwrap().replace(Vec::new());
+                DestroyWindow(h); 0
+            }
+            0x0002 => { PostQuitMessage(0); 0 }
+            _ => DefWindowProcW(h, m, wp, lp),
+        }
+    }
+
+    let inst = GetModuleHandleW(std::ptr::null());
+    let cls = w("DshKernelCleanDlg");
+    let wc = WndClassEx {
+        style: 0, lpfn: Some(proc), cls_extra: 0, wnd_extra: 0,
+        inst, icon: std::ptr::null_mut(), cursor: std::ptr::null_mut(),
+        bg: (15 + 1) as *mut c_void, menu: std::ptr::null(),
+        cls_name: cls.as_ptr(),
+    };
+    let _ = RegisterClassW(&wc as *const WndClassEx);
+
+    RESULT.lock().unwrap().replace(Vec::new());
+    let sw = GetSystemMetrics(0); let sh = GetSystemMetrics(1);
+    let ww = 620;
+    let rows = items.len().max(1) as i32;
+    let hh = 140 + rows * 34 + 60;
+    let h = CreateWindowExW(0, cls.as_ptr(), w("内核清理").as_ptr(), 0x80C80000,
+        ((sw - ww) / 2).max(0), ((sh - hh) / 2).max(0), ww, hh,
+        std::ptr::null_mut(), std::ptr::null_mut(), inst, st as *mut c_void);
+    if h.is_null() { drop(Box::from_raw(st)); return None; }
+
+    let font = {
+        let face = w("Microsoft YaHei UI");
+        CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 134, 0, 0, 5, 0, face.as_ptr())
+    };
+    let mk = |cls: &str, txt: &str, style: u32, x: i32, y: i32, ww2: i32, hh2: i32, id: i32| -> Hwnd {
+        let c = CreateWindowExW(0, w(cls).as_ptr(), w(txt).as_ptr(), style,
+            x, y, ww2, hh2, h, id as *mut c_void, inst, std::ptr::null_mut());
+        if !c.is_null() && !font.is_null() { SendMessageW(c, 0x0030, font as usize, 1); }
+        c
+    };
+
+    mk("STATIC", "勾选要卸载的内核版本（使用中的禁止勾选）。删除后不可恢复。", 0x50000000, 20, 12, 580, 22, 0);
+
+    for (i, it) in items.iter().enumerate() {
+        let label = if it.in_use {
+            format!("{}  （{} MB，使用中，不可删）", it.version, it.size / 1024 / 1024)
+        } else {
+            let def = if it.is_default { "默认， " } else { "" };
+            format!("{}  （{} MB，{}）", it.version, it.size / 1024 / 1024, def)
+        };
+        // BS_AUTOCHECKBOX = 0x3；如果 in_use 则创建后禁用（EnableWindow=0）
+        let chk = mk("BUTTON", &label, 0x50000003, 20, 44 + i as i32 * 34, 570, 24, CHECK_BASE + i as i32);
+        if it.in_use && !chk.is_null() {
+            EnableWindow(chk, 0);
+        }
+    }
+
+    let btn_y = 44 + rows * 34 + 12;
+    mk("BUTTON", "确定", 0x50000000, 400, btn_y, 90, 32, IDC_OK);
+    mk("BUTTON", "取消", 0x50000000, 500, btn_y, 90, 32, IDC_CANCEL);
+
+    EnableWindow(h, 1);
+    ShowWindow(h, 5);
+    UpdateWindow(h);
+
+    let mut msg = MsgEx::default();
+    loop {
+        if IsWindow(h) == 0 { break; }
+        let r = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+        if r <= 0 { break; }
+        if IsDialogMessageW(h, &msg) == 0 { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+    let mut d = MsgEx::default();
+    while PeekMessageW(&mut d, std::ptr::null_mut(), 0x0012, 0x0012, 1) != 0 {}
+    let _ = st;
+    let result = RESULT.lock().unwrap().take().unwrap_or_default();
+    if result.is_empty() { None } else { Some(result) }
+  }
+}
+
 fn ask_value(title: &str, prompt: &str, current: &str) -> Option<String> {
     unsafe {
         // 极简实现：用一个临时对话框 + EDIT + 确定/取消
@@ -2015,6 +2212,8 @@ unsafe fn relayout(h: Hwnd, w: i32, ht: i32) {
     // 【C4】第 5 行：会话修复
     let y5 = cy + 216;
     place(IDC_ACT_REPAIR, cx, y5, col_w, 32);
+    // 【A15】第 5 行第 2 列：内核清理
+    place(IDC_ACT_KERNEL_CLEAN, cx + col_w + 12, y5, col_w, 32);
     // 输出区填满剩余高度
     let out_y = y5 + 40;
     let out_h = (cy + ch - out_y - 8).max(100);
@@ -2037,7 +2236,8 @@ fn page_of_control(id: i32) -> Option<i32> {
         CHILD_STATE | IDC_ACT_RESTART | IDC_ACT_OUTPUT
         | IDC_ACT_UPDATE | IDC_ACT_DSHCMD | IDC_ACT_OPENUI | IDC_ACT_ENV
         | IDC_ACT_CLEAN | IDC_ACT_PRUNE | IDC_ACT_HEALTH
-        | IDC_ACT_CLOSE_SELF | IDC_ACT_SELF_UPDATE | IDC_ACT_MIGRATE | IDC_ACT_REPAIR => Some(TAB_ACTIONS),
+        | IDC_ACT_CLOSE_SELF | IDC_ACT_SELF_UPDATE | IDC_ACT_MIGRATE | IDC_ACT_REPAIR
+        | IDC_ACT_KERNEL_CLEAN => Some(TAB_ACTIONS),
         _ => None,
     }
 }
@@ -2248,6 +2448,8 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 mk_act_btn("一键便携化…", IDC_ACT_MIGRATE, 486, 268, 180);
                 // 【C4】会话日志修复
                 mk_act_btn("修复会话日志…", IDC_ACT_REPAIR, 22, 308, 220);
+                // 【A15】内核清理：列出 kernels/ 下各版本，勾选后删除
+                mk_act_btn("内核清理…", IDC_ACT_KERNEL_CLEAN, 254, 308, 220);
 
                 // 操作结果显示区（可滚动，因为 sidecar 输出可能很长）
                 let act_out = CreateWindowExW(
@@ -2816,6 +3018,69 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                 ACT_RESULT.lock().unwrap().replace((hwnd_val, r));
                                 PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);
                             });
+                        }
+                        IDC_ACT_KERNEL_CLEAN => {
+                            // 【A15】内核清理：列出 kernels/ 下各版本 → 勾选 → 二次确认 → 删除。
+                            let versions = crate::kernel_update::list_kernel_versions();
+                            if versions.is_empty() {
+                                set_act_output(
+                                    h,
+                                    concat!(
+                                        "✅ 没有可清理的内核版本。\n\n",
+                                        "（只列出 <程序目录>/kernels/ 下的版本；官方目录或环境变量指定的外部内核不在列表里）\n"
+                                    ),
+                                );
+                                return 0;
+                            }
+                            match kernel_clean_dialog(&versions) {
+                                None => {
+                                    set_act_output(h, "已取消内核清理，未删除任何文件。");
+                                    return 0;
+                                }
+                                Some(picked) if picked.is_empty() => {
+                                    set_act_output(h, "没有勾选任何版本，未删除。");
+                                    return 0;
+                                }
+                                Some(picked) => {
+                                    let mut list = String::new();
+                                    for v in &picked { list.push_str(&format!("  · {}\n", v)); }
+                                    let ok = ask_yes_no(
+                                        "确认卸载内核（不可恢复）",
+                                        &format!(
+                                            "将卸载以下 {} 个内核版本：\n\n{}\n\
+                                             ⚠ 警告：\n\
+                                              · 删除后不可恢复（需要时只能重新下载）\n\
+                                              · 正在使用的版本已禁止勾选，不会在此列出现\n\n\
+                                             确定卸载吗？",
+                                            picked.len(), list
+                                        ),
+                                    );
+                                    if !ok {
+                                        set_act_output(h, "已取消，未删除任何内核。");
+                                        return 0;
+                                    }
+                                    match crate::kernel_update::uninstall_kernel_versions(&picked) {
+                                        Ok(report) => {
+                                            let remain = crate::kernel_update::list_kernel_versions();
+                                            let mut out = format!("✅ 内核清理完成\n\n{}", report);
+                                            out.push_str("\n剩余内核：\n");
+                                            if remain.is_empty() {
+                                                out.push_str("  （无）\n");
+                                            } else {
+                                                for k in &remain {
+                                                    out.push_str(&format!("  · {}（{} MB）{}\n",
+                                                        k.version, k.size / 1024 / 1024,
+                                                        if k.in_use { " [使用中]" } else { "" }));
+                                                }
+                                            }
+                                            set_act_output(h, &out);
+                                        }
+                                        Err(e) => {
+                                            set_act_output(h, &format!("❌ 内核清理失败：\n{}", e));
+                                        }
+                                    }
+                                }
+                            }
                         }
                         IDC_ACT_REPAIR => {
                             // 【C4】会话日志修复：后台扫描 → 回 UI 线程关键词确认 → 后台执行。
