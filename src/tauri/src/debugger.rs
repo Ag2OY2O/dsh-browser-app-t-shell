@@ -1749,11 +1749,16 @@ fn kernel_clean_dialog(items: &[crate::kernel_update::KernelVersionInfo]) -> Opt
     mk("STATIC", "勾选要卸载的内核版本（使用中的禁止勾选）。删除后不可恢复。", 0x50000000, 20, 12, 580, 22, 0);
 
     for (i, it) in items.iter().enumerate() {
-        let label = if it.in_use {
-            format!("{}  （{} MB，使用中，不可删）", it.version, it.size / 1024 / 1024)
+        let size_txt = if it.size == 0 {
+            "大小待统计".to_string()
         } else {
-            let def = if it.is_default { "默认， " } else { "" };
-            format!("{}  （{} MB，{}）", it.version, it.size / 1024 / 1024, def)
+            format!("{} MB", it.size / 1024 / 1024)
+        };
+        let label = if it.in_use {
+            format!("{}  （{}，使用中，不可删）", it.version, size_txt)
+        } else {
+            let def = if it.is_default { "默认，" } else { "" };
+            format!("{}  （{}，{}）", it.version, size_txt, def)
         };
         // BS_AUTOCHECKBOX = 0x3；如果 in_use 则创建后禁用（EnableWindow=0）
         let chk = mk("BUTTON", &label, 0x50000003, 20, 44 + i as i32 * 34, 570, 24, CHECK_BASE + i as i32);
@@ -3021,6 +3026,9 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                         }
                         IDC_ACT_KERNEL_CLEAN => {
                             // 【A15】内核清理：列出 kernels/ 下各版本 → 勾选 → 二次确认 → 删除。
+                            // 【不卡死】list_kernel_versions 只读缓存（不遍历目录）；
+                            // 目录大小由后台线程算，算完写 runtime/kernel-sizes.json，下次打开就有值。
+                            std::thread::spawn(|| crate::kernel_update::refresh_sizes_cache_blocking());
                             let versions = crate::kernel_update::list_kernel_versions();
                             if versions.is_empty() {
                                 set_act_output(

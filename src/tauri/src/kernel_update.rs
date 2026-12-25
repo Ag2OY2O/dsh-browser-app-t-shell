@@ -95,7 +95,11 @@ pub struct KernelVersionInfo {
 }
 
 /// 递归统计目录大小（跳过不可读项，不抛错）。
-fn dir_size(root: &std::path::Path) -> u64 {
+///
+/// 【为什么不再在 UI 线程调用】kernels/ 下三个版本就有 23 万文件、3.3GB，
+/// 同步遍历会把界面卡死（用户点「内核清理」就像程序没响应）。
+/// 现在只在后台线程算，结果缓存到 runtime/kernel-sizes.json。
+pub fn dir_size(root: &std::path::Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -110,6 +114,41 @@ fn dir_size(root: &std::path::Path) -> u64 {
         }
     }
     total
+}
+
+/// 缓存文件：runtime/kernel-sizes.json，{ "版本": 字节数 }。
+fn sizes_cache_path() -> std::path::PathBuf {
+    crate::debugger::project_root().join("runtime/kernel-sizes.json")
+}
+
+fn read_sizes_cache() -> std::collections::HashMap<String, u64> {
+    let Ok(s) = std::fs::read_to_string(sizes_cache_path()) else { return Default::default() };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else { return Default::default() };
+    let mut m = std::collections::HashMap::new();
+    if let Some(o) = v.as_object() {
+        for (k, val) in o {
+            if let Some(n) = val.as_u64() { m.insert(k.clone(), n); }
+        }
+    }
+    m
+}
+
+/// 后台刷新目录大小缓存（异步调用，不阻塞 UI）。
+pub fn refresh_sizes_cache_blocking() {
+    let root = crate::debugger::project_root().join("kernels");
+    let Ok(rd) = std::fs::read_dir(&root) else { return };
+    let mut sizes: std::collections::HashMap<String, u64> = Default::default();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if semver::Version::parse(&name).is_err() { continue; }
+        let dir = e.path();
+        if !dir.is_dir() { continue; }
+        sizes.insert(name, dir_size(&dir));
+    }
+    if let Ok(json) = serde_json::to_string(&sizes) {
+        let _ = std::fs::create_dir_all(sizes_cache_path().parent().unwrap_or(std::path::Path::new(".")));
+        let _ = std::fs::write(sizes_cache_path(), json);
+    }
 }
 
 /// 当前运行的内核目录（来自 runtime/shell-state.json 的 kernelDir），读不到返回 None。
@@ -134,6 +173,8 @@ pub fn list_kernel_versions() -> Vec<KernelVersionInfo> {
     let root = crate::debugger::project_root().join("kernels");
     let running = running_kernel_dir();
     let env_dir = env_kernel_dir();
+    // 大小来自缓存（后台线程刷新）；这里绝不遍历目录——kernels/ 可能有几十万文件。
+    let sizes = read_sizes_cache();
     let mut out: Vec<KernelVersionInfo> = Vec::new();
     let Ok(rd) = std::fs::read_dir(&root) else { return out };
     for e in rd.flatten() {
@@ -144,9 +185,9 @@ pub fn list_kernel_versions() -> Vec<KernelVersionInfo> {
         let in_use = running.as_ref().map(|r| *r == dir).unwrap_or(false)
             || env_dir.as_ref().map(|r| *r == dir || r.parent() == Some(dir.as_path()) || **r == dir.join(&name)).unwrap_or(false);
         out.push(KernelVersionInfo {
-            version: name,
+            version: name.clone(),
             dir: dir.clone(),
-            size: dir_size(&dir),
+            size: sizes.get(&name).copied().unwrap_or(0),
             in_use,
             is_default: false,
         });
