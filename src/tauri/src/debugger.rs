@@ -1674,6 +1674,7 @@ fn kernel_clean_dialog(items: &[crate::kernel_update::KernelVersionInfo]) -> Opt
             fn SendMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
             fn GetWindowLongPtrW(h: Hwnd, i: i32) -> isize;
             fn SetWindowLongPtrW(h: Hwnd, i: i32, v: isize) -> isize;
+            fn SetFocus(h: Hwnd) -> Hwnd;
         }
         match m {
             0x0001 => {
@@ -1706,7 +1707,12 @@ fn kernel_clean_dialog(items: &[crate::kernel_update::KernelVersionInfo]) -> Opt
                 }
                 0
             }
-            0x0007 => {
+            0x0007 => { // WM_SETFOCUS：设焦点到第一个可勾选控件，不销毁窗口
+                let f = GetDlgItem(h, CHECK_BASE);
+                if !f.is_null() { let _ = SetFocus(f); }
+                0
+            }
+            0x0010 => { // WM_CLOSE：用户关窗口 → 视为取消
                 RESULT.lock().unwrap().replace(Vec::new());
                 DestroyWindow(h); 0
             }
@@ -1733,7 +1739,15 @@ fn kernel_clean_dialog(items: &[crate::kernel_update::KernelVersionInfo]) -> Opt
     let h = CreateWindowExW(0, cls.as_ptr(), w("内核清理").as_ptr(), 0x80C80000,
         ((sw - ww) / 2).max(0), ((sh - hh) / 2).max(0), ww, hh,
         std::ptr::null_mut(), std::ptr::null_mut(), inst, st as *mut c_void);
-    if h.is_null() { drop(Box::from_raw(st)); return None; }
+    if h.is_null() {
+        let err = {
+            #[link(name = "kernel32")]
+            extern "system" { fn GetLastError() -> u32; }
+            GetLastError()
+        };
+        log_line(&format!("[kernel-clean] 对话框 CreateWindowExW 失败，GetLastError={}", err));
+        drop(Box::from_raw(st)); return None;
+    }
 
     let font = {
         let face = w("Microsoft YaHei UI");
