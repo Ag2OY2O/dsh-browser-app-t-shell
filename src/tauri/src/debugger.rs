@@ -3081,26 +3081,32 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                         set_act_output(h, "已取消，未删除任何内核。");
                                         return 0;
                                     }
-                                    match crate::kernel_update::uninstall_kernel_versions(&picked) {
-                                        Ok(report) => {
-                                            let remain = crate::kernel_update::list_kernel_versions();
-                                            let mut out = format!("✅ 内核清理完成\n\n{}", report);
-                                            out.push_str("\n剩余内核：\n");
-                                            if remain.is_empty() {
-                                                out.push_str("  （无）\n");
-                                            } else {
-                                                for k in &remain {
-                                                    out.push_str(&format!("  · {}（{} MB）{}\n",
-                                                        k.version, k.size / 1024 / 1024,
-                                                        if k.in_use { " [使用中]" } else { "" }));
+                                    // 【不卡死】删除放到后台线程（内核目录几万文件，同步 remove_dir_all 会让界面假死）。
+                                    set_act_output(h, &format!("正在删除 {} 个内核版本，请稍候…（删除期间不要关闭调试后台）", picked.len()));
+                                    let hwnd_val = h as usize;
+                                    let picked_move = picked.clone();
+                                    std::thread::spawn(move || {
+                                        let r = match crate::kernel_update::uninstall_kernel_versions(&picked_move) {
+                                            Ok(report) => {
+                                                let remain = crate::kernel_update::list_kernel_versions();
+                                                let mut out = format!("✅ 内核清理完成\n\n{}", report);
+                                                out.push_str("\n剩余内核：\n");
+                                                if remain.is_empty() {
+                                                    out.push_str("  （无）\n");
+                                                } else {
+                                                    for k in &remain {
+                                                        out.push_str(&format!("  · {}（{} MB）{}\n",
+                                                            k.version, k.size / 1024 / 1024,
+                                                            if k.in_use { " [使用中]" } else { "" }));
+                                                    }
                                                 }
+                                                out
                                             }
-                                            set_act_output(h, &out);
-                                        }
-                                        Err(e) => {
-                                            set_act_output(h, &format!("❌ 内核清理失败：\n{}", e));
-                                        }
-                                    }
+                                            Err(e) => format!("❌ 内核清理失败：\n{}", e),
+                                        };
+                                        ACT_RESULT.lock().unwrap().replace((hwnd_val, r));
+                                        PostMessageW(hwnd_val as Hwnd, WM_APP_ACT_DONE, 0, 0);
+                                    });
                                 }
                             }
                         }
