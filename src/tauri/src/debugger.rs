@@ -3084,9 +3084,8 @@ extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                                     // 【不卡死】删除放到后台线程（内核目录几万文件，同步 remove_dir_all 会让界面假死）。
                                     set_act_output(h, &format!("正在删除 {} 个内核版本，请稍候…（删除期间不要关闭调试后台）", picked.len()));
                                     let hwnd_val = h as usize;
-                                    let picked_move = picked.clone();
                                     std::thread::spawn(move || {
-                                        let r = match crate::kernel_update::uninstall_kernel_versions(&picked_move) {
+                                        let r = match crate::kernel_update::uninstall_kernel_versions(&picked) {
                                             Ok(report) => {
                                                 let remain = crate::kernel_update::list_kernel_versions();
                                                 let mut out = format!("✅ 内核清理完成\n\n{}", report);
