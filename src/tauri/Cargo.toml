@@ -1,6 +1,6 @@
 [package]
 name = "dsh-local-shell"
-version = "0.1.1-rc2"
+version = "0.1.1"
 edition = "2021"
 description = "Portable DSH desktop shell using the system browser's --app mode (zero WebView2)"
 license = "MIT"

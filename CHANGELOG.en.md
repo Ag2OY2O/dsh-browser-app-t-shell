@@ -4,6 +4,22 @@
 
 This project follows Semantic Versioning. Date format: `YYYY-MM-DD`.
 
+## [0.1.1] - 2026-12-26
+
+Stable release. Changes since 0.1.0: kernel cleanup, session ownership diagnostics, English docs,
+self-update and automatic kernel checks, etc. (see the rc1 / rc2 entries below for details).
+
+### Fixed
+
+- **Kernel cleanup freezing**: clicking "Kernel cleanup…" synchronously walked `kernels/` on the UI
+  thread (~230k files / 3.3 GB across three versions) to compute directory sizes, making the window
+  unresponsive; now reads a cache and computes sizes on a background thread.
+- **Kernel cleanup dialog closing instantly**: the window procedure treated `WM_SETFOCUS(0x0007)` as
+  `WM_CLOSE`, so the window was destroyed as soon as it received focus; the two are now handled
+  correctly.
+- **Kernel deletion taking long**: deletion now runs on a background thread; the UI immediately shows
+  "Deleting…" and fills in the result when done.
+
 ## [0.1.1-rc2] - 2026-12-23
 
 ### Added
